@@ -173,3 +173,21 @@ test('for the tests: what stands in front of the core can answer instead of it, 
   assert.equal((await save('made-up-key-0102')).status, 201, 'the same key returns the first response');
   assert.equal(await items(), before + 1);
 });
+
+/* extension#39: the browser cases save a selection by itself on a page that was saved before, and once more. A real
+   core answers the second one as a duplicate (the same words, while the first item is still there), so the fake does. */
+test('a text saved again is a duplicate by its words, wherever it came from; a link that carries the same words is not that text', async () => {
+  const words = 'A made-up paragraph, saved by itself.';
+  const save = (body: unknown, key: string) => call('POST', '/v1/items', body, { 'Idempotency-Key': key });
+  const link = await save({ kind: 'link', url: 'https://made-up-host.example/with-a-selection', text: words }, 'made-up-key-3901');
+  assert.deepEqual([link.status, link.data.status], [201, 'saved']);
+  const before = await items();
+  const first = await save({ kind: 'text', text: words, url: 'https://made-up-host.example/with-a-selection' }, 'made-up-key-3902');
+  assert.deepEqual([first.status, first.data.status, first.data.message_key], [201, 'saved', 'saved'], 'the link that carries the words does not make the text a duplicate');
+  assert.equal(await items(), before + 1);
+  const again = await save({ kind: 'text', text: `  ${words}\n`, url: 'https://made-up-host.example/another-page' }, 'made-up-key-3903');
+  assert.deepEqual([again.status, again.data.status, again.data.message_key, again.data.item_id], [200, 'duplicate', 'duplicate', first.data.item_id]);
+  assert.equal(await items(), before + 1, 'nothing is written for a duplicate');
+  const other = await save({ kind: 'text', text: `${words} And one more sentence.` }, 'made-up-key-3904');
+  assert.deepEqual([other.status, other.data.status], [201, 'saved']);
+});

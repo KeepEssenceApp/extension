@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { SAVE_MESSAGES } from '../../src/generated/contract.ts';
-import { langOf, sentence, sentenceInstead, toneOf } from '../../src/lib/messages.ts';
+import { langOf, led, sentence, sentenceInstead, toneOf, type Said } from '../../src/lib/messages.ts';
 import type { Bilingual, SharedRules } from '../../src/lib/types.ts';
 
 const contract = parse(readFileSync(new URL('../../contract/openapi.yaml', import.meta.url), 'utf8'));
@@ -173,4 +173,42 @@ test('a build that does not know saved_file_skipped_quota shows the core\'s own 
   }
   // Even with nothing served and nothing built in, the core's sentence is what is said.
   assert.equal(sentence(quotaAnswer('saved_file_skipped_quota', QUOTA.file.zh), 'zh', undefined, {}), QUOTA.file.zh);
+});
+
+/* extension#39: the selection of a page that was saved before is sent by itself, and one sentence speaks for the page
+   and the selection. The words here stand in for the locale's; tests/unit/words.test.ts holds those. */
+const BOTH: Said = { done: 'PAGE THERE, TEXT SAVED.', same: 'BOTH THERE.', lead: (rest) => `PAGE THERE. ${rest}` };
+const again = { type: 'answered', result: { status: 'duplicate', message_key: 'duplicate', message: 'Already saved. Nothing was added.' } } as const;
+
+test('the selection of a page saved before: saved, it is said with the page in one sentence; there already, one sentence says both were (extension#39)', () => {
+  assert.equal(sentenceInstead(saved, 'en', rules, SAVE_MESSAGES, BOTH), 'PAGE THERE, TEXT SAVED.');
+  assert.equal(toneOf(saved), 'saved');
+  assert.equal(sentenceInstead(again, 'en', rules, SAVE_MESSAGES, BOTH), 'BOTH THERE.');
+  assert.equal(toneOf(again), 'duplicate');
+  // neither is the core's sentence about one save, which would speak for the selection alone
+  for (const o of [saved, again]) assert.notEqual(sentenceInstead(o, 'en', rules, SAVE_MESSAGES, BOTH), sentence(o, 'en', rules, SAVE_MESSAGES));
+});
+
+test('the selection of a page saved before, when it waits or is not saved: the sentence that is said about any such save, with the page before it (extension#39)', () => {
+  for (const lang of ['zh', 'en'] as const) {
+    const queued = sentence({ type: 'queued' }, lang, rules, SAVE_MESSAGES);
+    assert.equal(sentenceInstead({ type: 'queued' }, lang, rules, SAVE_MESSAGES, BOTH), `PAGE THERE. ${queued}`);
+    const failed = { type: 'failed', reason: 'the storage has no room' } as const;
+    assert.equal(sentenceInstead(failed, lang, rules, SAVE_MESSAGES, BOTH), `PAGE THERE. ${sentence(failed, lang, rules, SAVE_MESSAGES)}`);
+  }
+  // never the words of a save that happened
+  for (const o of [{ type: 'queued' }, { type: 'failed', reason: 'x' }] as const) {
+    const s = sentenceInstead(o, 'en', rules, SAVE_MESSAGES, BOTH);
+    assert.ok(!s.includes('TEXT SAVED') && !s.includes('BOTH THERE'), s);
+  }
+  // the question about what looks like a password is not led by anything
+  assert.equal(sentenceInstead({ type: 'ask' }, 'en', rules, SAVE_MESSAGES, BOTH), sentence({ type: 'ask' }, 'en', rules, SAVE_MESSAGES));
+});
+
+test('a sentence is led only when something is to stand before it (extension#39)', () => {
+  assert.equal(led(BOTH, 'Not saved.'), 'PAGE THERE. Not saved.');
+  assert.equal(led(undefined, 'Not saved.'), 'Not saved.');
+  assert.equal(led({ done: 'x', waiting: 'y', added: 'z' }, 'Not saved.'), 'Not saved.');
+  // a save that carries no such part is said as before: a duplicate keeps the core's sentence, a failure says only why
+  assert.equal(sentenceInstead(again, 'en', rules, SAVE_MESSAGES, { done: 'x', waiting: 'y' }), 'Already saved. Nothing was added.');
 });

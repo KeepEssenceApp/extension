@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deviceName, imageAsLink, menuTarget, pageRequest, serverOrigin } from '../../src/lib/items.ts';
+import { deviceName, imageAsLink, menuTarget, pageRequest, selectionOf, serverOrigin } from '../../src/lib/items.ts';
 import { scaled } from '../../src/lib/image.ts';
 
 /* SaveRequest in the contract, additionalProperties: false */
@@ -76,4 +76,27 @@ test('the long edge is brought down to the limit, never up', () => {
   assert.deepEqual(scaled(2000, 1000, 1600), { width: 1600, height: 800 });
   assert.deepEqual(scaled(900, 3600, 1600), { width: 400, height: 1600 });
   assert.deepEqual(scaled(800, 600, 1600), { width: 800, height: 600 });
+});
+
+/* extension#39: on a page that was saved before, the selection that came with the press is saved by itself. */
+test('the selection of a page is saved by itself as the right-click menu saves it, with what was pressed as its entry (extension#39)', () => {
+  const page = pageRequest(tab, ' 第二种是租约 \n', 'toolbar');
+  assert.ok(page);
+  const selection = selectionOf(page);
+  assert.deepEqual(selection, { kind: 'text', text: '第二种是租约', url: tab.url, title: '把定时任务做成幂等的七种写法', entry: 'toolbar' });
+  onlyAllowed(selection ?? {});
+  // the request of the menu's "save the selected text" on the same page, apart from what was pressed
+  const menu = menuTarget({ menuItemId: 'save-selection' }, tab, ' 第二种是租约 \n');
+  assert.deepEqual(menu, { what: 'request', request: { ...selection, entry: 'context-menu' } });
+  assert.equal(selectionOf(pageRequest(tab, ' 第二种是租约 \n', 'shortcut') ?? { kind: 'link' })?.entry, 'shortcut');
+});
+
+test('there is nothing to save by itself without a selection, or when what was sent is not a page (extension#39)', () => {
+  const page = pageRequest(tab, '  ', 'toolbar');
+  assert.ok(page);
+  assert.equal(selectionOf(page), null);
+  assert.equal(selectionOf({ kind: 'link', url: 'https://blog.example.dev/outbox', entry: 'context-menu' }), null);
+  // a selection that was saved by itself is not saved once more
+  assert.equal(selectionOf({ kind: 'text', text: '第二种是租约', url: tab.url }), null);
+  assert.equal(selectionOf({ kind: 'image', url: tab.url, asset_id: 'asset_made_up' }), null);
 });

@@ -18,8 +18,8 @@ import { LIMITS, SAVE_MESSAGES } from './generated/contract.ts';
 import * as api from './lib/api.ts';
 import { imageFrames } from './lib/frames.ts';
 import { fromBase64, prepareImage } from './lib/image.ts';
-import { imageAsLink, isWeb, menuTarget, MENUS, pageRequest, type Entry, type MenuInfo } from './lib/items.ts';
-import { langOf, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
+import { imageAsLink, isWeb, menuTarget, MENUS, pageRequest, selectionOf, type Entry, type MenuInfo } from './lib/items.ts';
+import { langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
 import { enqueue, flush, onDirect, onReplay, type Ended, type Refusal } from './lib/queue.ts';
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
@@ -102,7 +102,7 @@ async function tell(tabId: number | undefined, o: Outcome, server?: string, said
   await say(tabId, toneOf(o), sentenceInstead(o, lang(), rules, SAVE_MESSAGES, said));
 }
 
-const fail = (tabId: number | undefined, why: string, server?: string) => tell(tabId, { type: 'failed', reason: t(why) }, server);
+const fail = (tabId: number | undefined, why: string, server?: string, said?: Said) => tell(tabId, { type: 'failed', reason: t(why) }, server, said);
 
 /* ---------------------------------------------------------------- sending one save */
 
@@ -176,7 +176,7 @@ function retryLater(notBefore?: number): void {
 
 /** The core still answered 409 at the sixth try, ten minutes or more after the first: the save is given up. What is
     said is this extension's own sentence, not what came with the 409 (that is about the request and its key). */
-const gaveUp = (tabId: number | undefined) => say(tabId, 'failed', t('gave_up_busy'));
+const gaveUp = (tabId: number | undefined, said?: Said) => say(tabId, 'failed', led(said, t('gave_up_busy')));
 
 /** A queued save ended without being saved: never quietly. Nobody may be looking at the page it came from by now,
     so it is said where a page cannot show it (the mark on the button and a system notification). */
@@ -205,22 +205,27 @@ async function flushQueue(): Promise<void> {
 /* ---------------------------------------------------------------- saving */
 
 async function notConnected(tabId: number | undefined, entry: PendingSave, server: string, said?: Said): Promise<void> {
-  if (await keep(entry)) await say(tabId, 'queued', said?.waiting ? `${t('not_connected')} ${said.waiting}` : t('not_connected'));
-  else await fail(tabId, 'why_queue_full', server);
+  if (await keep(entry)) await say(tabId, 'queued', led(said, said?.waiting ? `${t('not_connected')} ${said.waiting}` : t('not_connected')));
+  else await fail(tabId, 'why_queue_full', server, said);
   await chrome.runtime.openOptionsPage(); // the user just pressed: this is where connecting happens
 }
 
 /** A save that could not go out now: it waits in the queue and the sentence says so; it is sent again by itself.
     `notCore`: a 2xx came back that is not the core's answer (extension#29). */
 async function waits(entry: PendingSave, tabId: number | undefined, server: string, said?: Said, notCore = false): Promise<void> {
-  if (!(await keep(entry))) return fail(tabId, 'why_queue_full', server);
+  if (!(await keep(entry))) return fail(tabId, 'why_queue_full', server, said);
   /* something answered and could not take it: the browser is online, so the sentence about being back online is not
      said. Which of this extension's own two it is: the core is busy, or it was not the core that answered. */
   const own = notCore ? 'queued_not_core' : entry.reached ? 'queued_busy' : null;
-  if (own) await say(tabId, 'queued', said?.waiting ? `${t(own)} ${said.waiting}` : t(own));
+  if (own) await say(tabId, 'queued', led(said, said?.waiting ? `${t(own)} ${said.waiting}` : t(own)));
   else await tell(tabId, { type: 'queued' }, server, said);
   retryLater(entry.busy?.until);
 }
+
+/** extension#39. What is said about the selection of a page that was saved before, once it is sent by itself: one
+    sentence for the page and the selection together. Saved, or there already: a sentence of its own. Waiting or not
+    saved: "This page was already saved." and then the sentence that is said about any save that waits or fails. */
+const pageWasSaved = (): Said => ({ done: t('page_dup_text_saved'), same: t('page_dup_text_dup'), lead: (rest) => t('page_dup_then', rest) });
 
 /** From a finished request to the sentence. `said`: what the sentence says besides the core's (see sentenceInstead). */
 async function deliver(entry: PendingSave, tabId: number | undefined, server: string, said?: Said): Promise<void> {
@@ -228,6 +233,13 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
   if (!credential) return notConnected(tabId, entry, server, said);
   const sent = await send({ server, lang: lang(), credential }, entry);
   if (sent.kind === 'answered') {
+    /* extension#39: the page was saved before, and the press carried a selection. The core added nothing of that
+       request, so "already saved" alone would be said while the selected text is nowhere. The selection goes out by
+       itself, as the right-click menu sends it, and what is said is one sentence about both. The text was held to
+       the rule about what looks like a password before the page's request left (saveRequest), so it is not asked
+       about again, and it never leaves unasked. */
+    const selection = sent.result.status === 'duplicate' ? selectionOf(entry.request) : null;
+    if (selection) return deliver(newSave(selection), tabId, server, pageWasSaved());
     await tell(tabId, { type: 'answered', result: sent.result }, server, said);
     void flushQueue();
     return;
@@ -240,9 +252,9 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
       await remove('credential', 'device');
       return notConnected(tabId, entry, server, said);
     case 'gave_up':
-      return gaveUp(tabId);
+      return gaveUp(tabId, said);
     case 'fail':
-      return tell(tabId, { type: 'failed', reason: sent.reason }, server);
+      return tell(tabId, { type: 'failed', reason: sent.reason }, server, said);
   }
 }
 

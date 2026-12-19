@@ -168,3 +168,26 @@ test('the options page says what the extension asks the browser for, in both loc
     for (const [key, m] of Object.entries(messages)) assert.ok(!/安装时浏览器|之后不再问|When you install it|does not ask again/i.test(m.message ?? ''), `${lang} ${key}`);
   }
 });
+
+// extension#39: on a page that was saved before, a press with text selected saves the selection by itself and says
+// one sentence about both. The words are the user-experience review's, taken from the ticket by program. The third
+// is the half sentence that stands before the sentence of a save that waits or was not saved: in Chinese that
+// sentence follows it directly, in English after one space ("$1" is where it goes).
+const SELECTION_WORDS = {
+  page_dup_text_saved: { zh_CN: '这一页之前存过了。选中的文字另存了一条。', en: 'This page was already saved. The selected text was saved as a new item.' },
+  page_dup_text_dup: { zh_CN: '这一页和选中的文字之前都存过了，没有重复存。', en: 'This page and the selected text were already saved. Nothing was added.' },
+};
+const PAGE_WAS_SAVED = { zh_CN: '这一页之前存过了。', en: 'This page was already saved.' };
+
+test('the sentences for a selection on a page that was saved before are in both locale files word for word (extension#39)', () => {
+  for (const lang of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
+    for (const [key, words] of Object.entries(SELECTION_WORDS)) assert.equal(messages[key]?.message, words[lang], `${lang} ${key}`);
+    assert.equal(messages.page_dup_then?.message, `${PAGE_WAS_SAVED[lang]}${lang === 'en' ? ' ' : ''}$1`, lang);
+    // both whole sentences begin with the page, as the half sentence does in Chinese; none of them says "tag"
+    for (const key of ['page_dup_text_saved', 'page_dup_text_dup', 'page_dup_then']) assert.ok(!mentionsTags(messages[key]?.message ?? ''), `${lang} ${key}`);
+    // the sentence for the other way of doing it (say that the selection was not saved, and to right-click it) is not
+    // among the words: the selection is saved
+    for (const [key, m] of Object.entries(messages)) assert.ok(!/选中的文字没有另存|The selected text was not saved/.test(m.message ?? ''), `${lang} ${key}`);
+  }
+});
