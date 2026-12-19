@@ -42,6 +42,10 @@ export const NO_ROOM = {
   file: { zh: '空间满了，放不下这个文件。', en: 'Your storage is full and this file will not fit.' },
 };
 
+/* What a save hears while the core still works on a request with the same Idempotency-Key (code `conflict`, 409).
+   Nothing may depend on these words: a client tells this answer by its status alone, and never shows the sentence. */
+export const IN_PROGRESS = { zh: '同一个 Idempotency-Key 的请求还在处理中。', en: 'A request with the same Idempotency-Key is still in progress.' };
+
 /** Width and height of a WebP, for the three ways the header can be written. null: not a WebP. */
 export function webpSize(b) {
   if (b.length < 30 || b.toString('latin1', 0, 4) !== 'RIFF' || b.toString('latin1', 8, 12) !== 'WEBP') return null;
@@ -69,6 +73,14 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
     assets: new Map(), //    id → { sha256, bytes, content_type, data, stored, over_quota, sig, downloads: signature → good until }
     requests: [], //         every request, for the tests: { method, path, headers, body }
     quotaFull: false,
+    /* For the tests of what a save does when the core cannot take it now (extension#13, extension#14):
+       `inFront`: { status, body, type }. Every request under /v1/ is answered with that, as by what stands in
+       front of a core (a gateway's page while the core restarts): not the core's answer, no `error.code`.
+       `stillWorking`: a save is answered 409 `conflict`, as a core does while it still holds the same
+       Idempotency-Key; nothing is written and nothing is kept under the key. */
+    /** @type {{ status: number, body?: string, type?: string } | null} */
+    inFront: null,
+    stillWorking: false,
   };
   state.devices.set(MANAGE_CREDENTIAL, { id: 'dev_manage', name: 'Fake manage device', category: 'client', client: 'web', tier: 'manage', created_at: new Date().toISOString(), last_used_at: null });
   let base = '';
@@ -131,6 +143,7 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
     state.requests.push({ method: req.method, path, headers: req.headers, body, bytes: raw.length });
     const lang = langOf(req);
     let m;
+    if (state.inFront && path.startsWith('/v1/')) return send(res, state.inFront.status, state.inFront.body ?? '', { 'Content-Type': state.inFront.type ?? 'text/html; charset=utf-8' });
 
     if (req.method === 'GET' && path === '/v1/meta') return send(res, 200, { contract_version: contract.info.version, limits, shared_rules: rules });
 
@@ -192,6 +205,7 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
       if (!key || key.length < 8 || key.length > 128) return fail(req, res, 400, 'idempotency_key_required');
       const seen = state.idempotency.get(`${d.id} ${key}`);
       if (seen) return send(res, seen.status, seen.body); // the same key returns the first response
+      if (state.stillWorking) return send(res, 409, { error: { code: 'conflict', message: IN_PROGRESS[lang] } });
       const r = body;
       const valid =
         r && typeof r === 'object' && Object.keys(r).every((k) => SAVE_FIELDS.has(k)) && // additionalProperties: false — no tags, no triage

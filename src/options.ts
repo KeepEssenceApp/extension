@@ -5,6 +5,7 @@ import * as api from './lib/api.ts';
 import { howLines } from './lib/how.ts';
 import { deviceName, serverOrigin } from './lib/items.ts';
 import { langOf } from './lib/messages.ts';
+import { waitsForCore } from './lib/queue.ts';
 import { DEFAULT_SERVER, mayReach, originPattern, read, remove, serverAddress, write } from './lib/store.ts';
 import type { DeviceCode } from './lib/types.ts';
 
@@ -166,7 +167,9 @@ async function init(): Promise<void> {
   const stored = await read('credential', 'device', 'deviceName', 'queue');
   const address = $<HTMLInputElement>('server');
   if (document.activeElement !== address) address.value = server;
-  const queued = stored.queue?.length ? t('opt_queued', String(stored.queue.length)) : null;
+  /* "once you are online and connected" is said only when that is what the queue waits for */
+  const queuedKey = stored.credential && waitsForCore(stored.queue) ? 'opt_queued_busy' : 'opt_queued';
+  const queued = stored.queue?.length ? t(queuedKey, String(stored.queue.length)) : null;
   show($('queued-line'), queued);
   show($('connect-queued-line'), queued);
   $('server-line').textContent = $('connect-server-line').textContent = t('opt_server_at', server);

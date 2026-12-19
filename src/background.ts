@@ -4,8 +4,11 @@
 
    - The sentence is put into the page (page.ts). Where a page cannot take it (the browser's own
      pages, the web store) a badge on the button and a system notification say the same words.
-   - "Saved" is said only after the core answered. A save that could not leave is queued in
-     chrome.storage.local and the sentence says so; it goes out later, silently.
+   - "Saved" is said only after the core answered. A save that could not leave, or that the core
+     could not answer just now (5xx, 429, or 409 while it still works on the same key), is queued
+     in chrome.storage.local and the sentence says so; it goes out later, silently. Only the
+     core's own refusal ends a save: an answer that is not the core's never removes a queued one
+     (extension#13, extension#14).
    - Text that looks like a password is asked about first (rule B4), with the patterns the core
      served at GET /v1/meta.
    - This is a save-only device: nothing the user saved is ever read back (rule B11).
@@ -17,7 +20,7 @@ import { imageFrames } from './lib/frames.ts';
 import { fromBase64, prepareImage } from './lib/image.ts';
 import { imageAsLink, isWeb, menuTarget, MENUS, pageRequest, type Entry, type MenuInfo } from './lib/items.ts';
 import { langOf, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
-import { enqueue, flush, type SendOutcome } from './lib/queue.ts';
+import { enqueue, flush, onDirect, onReplay, type Ended, type Refusal } from './lib/queue.ts';
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
 import type { Meta, PendingSave, SaveRequest, SaveResult } from './lib/types.ts';
@@ -103,17 +106,17 @@ const fail = (tabId: number | undefined, why: string, server?: string) => tell(t
 
 /* ---------------------------------------------------------------- sending one save */
 
-type Sent =
-  | { kind: 'answered'; result: SaveResult }
-  | { kind: 'network' }
-  | { kind: 'unauthorized' }
-  | { kind: 'error'; status: number; reason: string };
+/** `refused`: the answer that ended the attempt (lib/queue.ts says what each one means), and the reason to show
+    if it comes to saying that it was not saved. */
+type Sent = { kind: 'answered'; result: SaveResult } | ({ kind: 'refused'; reason: string } & Refusal);
 
-function problem(r: { status: number; code: string; message: string }): Sent {
-  if (r.status === 0) return { kind: 'network' };
-  if (r.status === 401) return { kind: 'unauthorized' };
-  return { kind: 'error', status: r.status, reason: r.message || t('why_status', String(r.status)) };
-}
+const refused = (r: { status: number; code: string; message: string }, at: Refusal['at']): Sent => ({
+  kind: 'refused',
+  status: r.status,
+  code: r.code,
+  at,
+  reason: r.message || t('why_status', String(r.status)),
+});
 
 /** Uploads the image when there is one, then saves the item. Always with the save's own
     Idempotency-Key, so sending it twice is one item. */
@@ -122,20 +125,21 @@ async function send(conn: api.Conn, entry: PendingSave): Promise<Sent> {
   if (entry.image) {
     const img = entry.image;
     const ticket = await api.requestUpload(conn, img.sha256, img.bytes, img.content_type);
-    if (!ticket.ok) return problem(ticket);
+    if (!ticket.ok) return refused(ticket, 'asset');
     if (ticket.data.status === 'upload') {
-      if (!ticket.data.upload_url) return { kind: 'error', status: 200, reason: t('why_status', '200') };
+      /* the core answered, and what it said cannot be acted on: final, as before (the code is this client's own word) */
+      if (!ticket.data.upload_url) return { kind: 'refused', status: 200, code: 'no_upload_url', at: 'asset', reason: t('why_status', '200') };
       const put = await api.uploadBytes(conn, ticket.data.upload_url, new Blob([fromBase64(img.base64)], { type: img.content_type }), img.content_type);
-      if (!put.ok) return problem(put);
+      if (!put.ok) return refused(put, 'asset');
       const done = await api.completeUpload(conn, ticket.data.asset_id);
-      if (!done.ok) return problem(done);
+      if (!done.ok) return refused(done, 'asset');
     }
     /* `stored`: the same bytes are already there. `over_quota`: nothing is uploaded, and the save below is refused
        (400): the core's sentence, shown after "Not saved:", says that the storage has no room. */
     request = { ...request, asset_id: ticket.data.asset_id };
   }
   const r = await api.saveItem(conn, request, entry.key);
-  return r.ok ? { kind: 'answered', result: r.data } : problem(r);
+  return r.ok ? { kind: 'answered', result: r.data } : refused(r, 'save');
 }
 
 /* ---------------------------------------------------------------- the queue */
@@ -161,12 +165,24 @@ const keep = (entry: PendingSave) =>
   });
 
 let retry: ReturnType<typeof setTimeout> | undefined;
-function retryLater(): void {
+/** Looks at the queue again in a while. `notBefore`: the first save in it waits out a 409 until then. Never longer
+    than RETRY_MS at a time: the storage calls of each look keep the worker awake while something waits, and a look
+    before that time sends nothing. */
+function retryLater(notBefore?: number): void {
   clearTimeout(retry);
-  retry = setTimeout(() => void flushQueue(), RETRY_MS); // the storage calls in it keep the worker awake while something waits
+  const wait = notBefore === undefined ? RETRY_MS : Math.min(RETRY_MS, Math.max(notBefore - Date.now(), 0) + 250);
+  retry = setTimeout(() => void flushQueue(), wait);
 }
 
-/** Sends what is waiting, silently. Only a save the core refuses for good is spoken about. */
+/** The core still answered 409 at the sixth try, ten minutes or more after the first: the save is given up. What is
+    said is this extension's own sentence, not what came with the 409 (that is about the request and its key). */
+const gaveUp = (tabId: number | undefined) => say(tabId, 'failed', t('gave_up_busy'));
+
+/** A queued save ended without being saved: never quietly. Nobody may be looking at the page it came from by now,
+    so it is said where a page cannot show it (the mark on the button and a system notification). */
+const ended = (x: Ended, server: string) => (x.gaveUp ? gaveUp(undefined) : tell(undefined, { type: 'failed', reason: x.reason }, server));
+
+/** Sends what is waiting, silently. Only a save that ended without being saved is spoken about. */
 async function flushQueue(): Promise<void> {
   const server = await serverAddress();
   const { credential } = await read('credential');
@@ -174,20 +190,16 @@ async function flushQueue(): Promise<void> {
   const conn: api.Conn = { server, lang: lang(), credential };
   const report = await withQueue(async (queue) => {
     if (!queue.length) return { queue, value: null };
-    const r = await flush(queue, async (entry): Promise<SendOutcome> => {
+    const r = await flush(queue, async (entry) => {
       const s = await send(conn, entry);
-      if (s.kind === 'answered') return { kind: 'done' };
-      if (s.kind === 'network') return { kind: 'later' };
-      if (s.kind === 'unauthorized') return { kind: 'unauthorized' };
-      if (s.status === 429 || s.status >= 500) return { kind: 'later' };
-      return { kind: 'rejected', reason: s.reason };
+      return s.kind === 'answered' ? { kind: 'done' } : onReplay(s, s.reason);
     });
     return { queue: r.remaining, value: r };
   });
   if (!report) return;
-  for (const x of report.rejected) await tell(undefined, { type: 'failed', reason: x.reason }, server);
+  for (const x of report.rejected) await ended(x, server);
   if (report.stopped === 'unauthorized') await remove('credential', 'device');
-  if (report.stopped === 'later') retryLater();
+  if (report.stopped === 'later') retryLater(report.notBefore);
 }
 
 /* ---------------------------------------------------------------- saving */
@@ -198,26 +210,35 @@ async function notConnected(tabId: number | undefined, entry: PendingSave, serve
   await chrome.runtime.openOptionsPage(); // the user just pressed: this is where connecting happens
 }
 
+/** A save that could not go out now: it waits in the queue and the sentence says so; it is sent again by itself. */
+async function waits(entry: PendingSave, tabId: number | undefined, server: string, said?: Said): Promise<void> {
+  if (!(await keep(entry))) return fail(tabId, 'why_queue_full', server);
+  /* something answered and could not take it: the browser is online, so the sentence about being back online is not said */
+  if (entry.reached) await say(tabId, 'queued', said?.waiting ? `${t('queued_busy')} ${said.waiting}` : t('queued_busy'));
+  else await tell(tabId, { type: 'queued' }, server, said);
+  retryLater(entry.busy?.until);
+}
+
 /** From a finished request to the sentence. `said`: what the sentence says besides the core's (see sentenceInstead). */
 async function deliver(entry: PendingSave, tabId: number | undefined, server: string, said?: Said): Promise<void> {
   const { credential } = await read('credential');
   if (!credential) return notConnected(tabId, entry, server, said);
   const sent = await send({ server, lang: lang(), credential }, entry);
-  switch (sent.kind) {
-    case 'answered':
-      await tell(tabId, { type: 'answered', result: sent.result }, server, said);
-      void flushQueue();
-      return;
-    case 'network':
-      if (await keep(entry)) {
-        await tell(tabId, { type: 'queued' }, server, said);
-        retryLater();
-      } else await fail(tabId, 'why_queue_full', server);
-      return;
+  if (sent.kind === 'answered') {
+    await tell(tabId, { type: 'answered', result: sent.result }, server, said);
+    void flushQueue();
+    return;
+  }
+  const next = onDirect(entry, sent, Date.now());
+  switch (next.then) {
+    case 'queue': // nothing came back; or the core cannot take it just now (5xx, 429, or 409: it still works on this key)
+      return waits(next.entry, tabId, server, said);
     case 'unauthorized': // revoked on the devices page: this browser has to be allowed again
       await remove('credential', 'device');
       return notConnected(tabId, entry, server, said);
-    case 'error':
+    case 'gave_up':
+      return gaveUp(tabId);
+    case 'fail':
       return tell(tabId, { type: 'failed', reason: sent.reason }, server);
   }
 }
