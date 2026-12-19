@@ -33,7 +33,7 @@
   "opt_connect": { "message": "接入" },
   "opt_name_label": { "message": "这个浏览器的名称" },
   "opt_name_hint": { "message": "显示在「设备」里。改了名称会换一个短码。" },
-  "opt_code_say": { "message": "在一台管理档的设备上打开 KeepEssence，核对这个短码，点「允许」。" },
+  "opt_code_say": { "message": "在一台有「管理」权限的设备上打开 KeepEssence，核对这个短码，点「允许」。" },
   "opt_code_open": { "message": "打开 KeepEssence" },
   "opt_code_waiting": { "message": "等你点允许。短码 $1 分钟内有效，只能用一次。" },
   "opt_code_starting": { "message": "正在取短码…" },

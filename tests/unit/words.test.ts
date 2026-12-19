@@ -45,6 +45,8 @@ test('the sentences of saving do not mention tags (A6)', () => {
 
 // extension#17: the sentences the user-experience review settled, word for word. Punctuation, quotation marks and
 // "$1" count: one character changed here is a change of wording, and that needs a new ruling, not an edit.
+// The Chinese `opt_code_say` names the permission as the web app's Devices page does: 「管理」 (web src/i18n/zh.ts,
+// "tier.manage"); if the web app renames it, this sentence follows.
 // `opt_disconnect` and `opt_disconnect_failed` were looked at in the same review and stay as they are.
 const SETTLED: Record<string, { zh_CN: string; en: string }> = {
   opt_connected_hint: {
@@ -64,7 +66,7 @@ const SETTLED: Record<string, { zh_CN: string; en: string }> = {
     en: 'something went wrong at KeepEssence ($1)',
   },
   opt_code_say: {
-    zh_CN: '在一台管理档的设备上打开 KeepEssence，核对这个短码，点「允许」。',
+    zh_CN: '在一台有「管理」权限的设备上打开 KeepEssence，核对这个短码，点「允许」。',
     en: 'Open KeepEssence on a device with the Manage permission, check this code, and press Allow.',
   },
   opt_connected: {
