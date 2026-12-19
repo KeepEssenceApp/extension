@@ -6,9 +6,50 @@ import type { Device, DeviceCode, DeviceGrant, Lang, Meta, SaveRequest, SaveResu
 const TIMEOUT_MS = 20000;
 
 export type ApiResult<T> =
-  | { ok: true; status: number; data: T }
-  | { ok: false; status: number; code: string; message: string } // the core answered with an error
-  | { ok: false; status: 0; code: 'network'; message: '' }; //      nothing came back
+  | { ok: true; status: number; data: T } //                          the core's answer, a success
+  | { ok: false; status: number; code: string; message: string } //   the core's error (`code`); or an answer that is not the core's (no `code`), whatever its status, a 2xx too
+  | { ok: false; status: 0; code: 'network'; message: '' }; //        nothing came back
+
+/* ---------------------------------------------------------------- is this 2xx the core's answer? (extension#29)
+
+   A 2xx says nothing by itself: whatever answers in the core's place may answer with a 200 and a page or a JSON of
+   its own. That can be what stands in front of the core at its own address (a gateway, a CDN), a proxy that reads
+   HTTPS on a managed machine, or, when the address set on the options page is plain http, anything on the way. So a
+   2xx is taken as the core's only when it looks the way the contract says a success of that operation looks (spec,
+   contract/openapi.yaml; the line numbers below are those of spec commit 1611e77):
+     - a success that carries a body: the fields the contract marks `required` are there, each of the type the
+       contract gives it, and so are the ones inside them this client goes on to use; where the contract lists the
+       values of a field this client acts on, it is one of them;
+     - a success that is 204 and carries no body: the status is 204.
+   Nothing else is looked at: no header, and no mark of this client's own. A 2xx that does not pass is handed on as
+   an answer that is not the core's (`ok: false`, the status it came with, no `code`), never as a success. */
+type Is<T> = (body: unknown, status: number) => body is T;
+const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown): v is string => typeof v === 'string';
+const among = (v: unknown, ...values: string[]): boolean => str(v) && values.includes(v);
+/** Device (lines 2358-2363): `id` and `name` are what this client uses of it. */
+const isDevice = (v: unknown): v is Device => obj(v) && str(v.id) && str(v.name);
+
+/** GET /v1/meta (lines 286-291; Meta, lines 2342-2348). */
+export const isMeta: Is<Meta> = (b): b is Meta => obj(b) && str(b.contract_version) && obj(b.limits) && obj(b.shared_rules);
+/** POST /v1/device-codes (lines 367-379). */
+export const isDeviceCode: Is<DeviceCode> = (b): b is DeviceCode => obj(b) && str(b.code) && str(b.poll_secret) && str(b.expires_at) && str(b.approve_url);
+export type Poll = { status: 'pending' | 'approved' | 'denied'; grant?: DeviceGrant };
+/** GET /v1/device-codes/{code} (lines 392-402); `grant`, when it is there, is a DeviceGrant (lines 2451-2457). */
+export const isPoll: Is<Poll> = (b): b is Poll =>
+  obj(b) && among(b.status, 'pending', 'approved', 'denied') && (b.grant === undefined || (obj(b.grant) && str(b.grant.credential) && isDevice(b.grant.device) && obj(b.grant.user)));
+/** GET /v1/devices/me (lines 505-515). */
+export const isThisDevice: Is<{ device: Device }> = (b): b is { device: Device } => obj(b) && isDevice(b.device) && obj(b.user);
+/** POST /v1/items (lines 697-707: 200 and 201 both carry a SaveResult; SaveResult, lines 2486-2493). */
+export const isSaveResult: Is<SaveResult> = (b): b is SaveResult => obj(b) && among(b.status, 'saved', 'duplicate') && str(b.message_key) && str(b.message);
+/** POST /v1/assets (lines 1331-1343). */
+export const isUploadTicket: Is<UploadTicket> = (b): b is UploadTicket => obj(b) && str(b.asset_id) && among(b.status, 'stored', 'upload', 'over_quota');
+/** A success without a body: DELETE /v1/devices/me (lines 522-523), POST /v1/assets/{id}/complete (lines 1355-1356). */
+export const isNoContent: Is<null> = (b, status): b is null => status === 204;
+/** PUT to the upload address. The contract does not say what its success looks like (line 1342 is all it says about
+    the PUT), so its 2xx is not judged here. What tells is the step after it, `complete`: there the core itself checks
+    that the bytes arrived, and its success is 204 alone. */
+const notJudged: Is<null> = (b): b is null => true;
 
 export interface Conn {
   server: string;
@@ -16,7 +57,13 @@ export interface Conn {
   credential?: string;
 }
 
-async function call<T>(conn: Conn, method: string, pathOrUrl: string, opts: { bearer?: string; json?: unknown; body?: BodyInit; headers?: Record<string, string> } = {}): Promise<ApiResult<T>> {
+async function call<T>(
+  conn: Conn,
+  method: string,
+  pathOrUrl: string,
+  is: Is<T>,
+  opts: { bearer?: string; json?: unknown; body?: BodyInit; headers?: Record<string, string> } = {},
+): Promise<ApiResult<T>> {
   const headers: Record<string, string> = { 'Accept-Language': conn.lang, ...opts.headers };
   if (opts.bearer) headers.Authorization = `Bearer ${opts.bearer}`;
   let body = opts.body;
@@ -33,25 +80,25 @@ async function call<T>(conn: Conn, method: string, pathOrUrl: string, opts: { be
     return { ok: false, status: 0, code: 'network', message: '' };
   }
   const data = (await r.json().catch(() => null)) as unknown;
-  if (r.ok) return { ok: true, status: r.status, data: data as T };
+  if (r.ok) return is(data, r.status) ? { ok: true, status: r.status, data } : { ok: false, status: r.status, code: '', message: '' };
   const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
   return { ok: false, status: r.status, code: err?.code ?? '', message: err?.message ?? '' };
 }
 
-export const getMeta = (c: Conn) => call<Meta>(c, 'GET', '/v1/meta');
+export const getMeta = (c: Conn) => call(c, 'GET', '/v1/meta', isMeta);
 
 export const createDeviceCode = (c: Conn, deviceName: string) =>
-  call<DeviceCode>(c, 'POST', '/v1/device-codes', { json: { device_name: deviceName, client: 'extension', requested_tier: 'save' } });
+  call(c, 'POST', '/v1/device-codes', isDeviceCode, { json: { device_name: deviceName, client: 'extension', requested_tier: 'save' } });
 
 export const pollDeviceCode = (c: Conn, code: string, pollSecret: string) =>
-  call<{ status: 'pending' | 'approved' | 'denied'; grant?: DeviceGrant }>(c, 'GET', `/v1/device-codes/${encodeURIComponent(code)}`, { bearer: pollSecret });
+  call(c, 'GET', `/v1/device-codes/${encodeURIComponent(code)}`, isPoll, { bearer: pollSecret });
 
-export const getThisDevice = (c: Conn) => call<{ device: Device }>(c, 'GET', '/v1/devices/me', { bearer: c.credential });
+export const getThisDevice = (c: Conn) => call(c, 'GET', '/v1/devices/me', isThisDevice, { bearer: c.credential });
 
-export const revokeThisDevice = (c: Conn) => call<null>(c, 'DELETE', '/v1/devices/me', { bearer: c.credential });
+export const revokeThisDevice = (c: Conn) => call(c, 'DELETE', '/v1/devices/me', isNoContent, { bearer: c.credential });
 
 export const saveItem = (c: Conn, request: SaveRequest, idempotencyKey: string) =>
-  call<SaveResult>(c, 'POST', '/v1/items', { bearer: c.credential, json: request, headers: { 'Idempotency-Key': idempotencyKey } });
+  call(c, 'POST', '/v1/items', isSaveResult, { bearer: c.credential, json: request, headers: { 'Idempotency-Key': idempotencyKey } });
 
 export interface UploadTicket {
   asset_id: string;
@@ -60,11 +107,11 @@ export interface UploadTicket {
 }
 
 export const requestUpload = (c: Conn, sha256: string, bytes: number, contentType: string) =>
-  call<UploadTicket>(c, 'POST', '/v1/assets', { bearer: c.credential, json: { sha256, bytes, content_type: contentType } });
+  call(c, 'POST', '/v1/assets', isUploadTicket, { bearer: c.credential, json: { sha256, bytes, content_type: contentType } });
 
 /** The upload address is signed by the core and carries its own leave; the credential is not sent to it. */
 export const uploadBytes = (c: Conn, uploadUrl: string, bytes: Blob, contentType: string) =>
-  call<null>(c, 'PUT', new URL(uploadUrl, c.server).href, { body: bytes, headers: { 'Content-Type': contentType } });
+  call(c, 'PUT', new URL(uploadUrl, c.server).href, notJudged, { body: bytes, headers: { 'Content-Type': contentType } });
 
 export const completeUpload = (c: Conn, assetId: string) =>
-  call<null>(c, 'POST', `/v1/assets/${encodeURIComponent(assetId)}/complete`, { bearer: c.credential });
+  call(c, 'POST', `/v1/assets/${encodeURIComponent(assetId)}/complete`, isNoContent, { bearer: c.credential });

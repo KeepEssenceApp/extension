@@ -124,3 +124,25 @@ test('the sentences for a save that waits because KeepEssence is busy are in bot
     for (const [key, m] of Object.entries(messages)) assert.ok(!/idempotency/i.test(m.message ?? ''), `${lang} ${key}`);
   }
 });
+
+// extension#29: what is said when a save that was just pressed got a 2xx that is not KeepEssence's answer (something
+// else answered in its place), and so waits in the queue. One sentence, whatever came back. The words are the
+// user-experience review's, on extension#29, comment 7865800621. The options page's line for it is the one above
+// (`opt_queued_busy`), and a queued save that is sent again says nothing.
+const NOT_CORE_WORDS = {
+  zh_CN: '还没存入，排着队。现在连不上 KeepEssence，连上后自动存入，不用再点。',
+  en: 'Not saved yet, queued. KeepEssence can’t be reached right now; it’ll be saved automatically once it can. No need to press again.',
+};
+
+test('the sentence for a save that waits because the answer was not KeepEssence\'s is in both locale files word for word (extension#29)', () => {
+  for (const lang of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
+    assert.equal(messages.queued_not_core?.message, NOT_CORE_WORDS[lang], lang);
+    // it is a sentence of its own: neither of the two that were there says it
+    assert.notEqual(messages.queued_not_core?.message, messages.queued_busy?.message);
+    assert.ok(!/应答|服务器|\bserver\b|\bresponse\b/i.test(messages.queued_not_core?.message ?? ''), lang);
+    // the sentence that was first settled ended with a hint about signing in to the network; that hint was withdrawn
+    // (same comment), and none of this extension's words carries it
+    for (const [key, m] of Object.entries(messages)) assert.ok(!/先登录|登录后就好|sign in first/i.test(m.message ?? ''), `${lang} ${key}`);
+  }
+});

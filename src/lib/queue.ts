@@ -22,7 +22,8 @@ export function enqueue(queue: PendingSave[], entry: PendingSave): { queue: Pend
 
 /** The answer that ended one attempt to send a save.
     `status` 0: nothing came back. `code`: the core's `error.code`; '' when the answer carries none, which is how an
-    answer that is not the core's is told apart (the page of a gateway in front of it, an empty body).
+    answer that is not the core's is told apart (the page of a gateway in front of it, an empty body). A 2xx is here
+    only when it is not the core's success (lib/api.ts says how that is told): it has no `code` either.
     `at`: the request it answered, the save itself (POST /v1/items) or one of the picture's requests before it. */
 export interface Refusal {
   status: number;
@@ -32,6 +33,8 @@ export interface Refusal {
 
 export type Verdict =
   | 'later' //         nothing came back, or 5xx, or 429: the core, or what stands in front of it, cannot answer now
+  | 'not_reached' //   a 2xx that is not the core's success (extension#29): something answered in the core's place,
+  //                     and the save never got to the core
   | 'not_core' //      a 4xx without the core's `error.code`: somebody else's answer, which says nothing about the save
   | 'busy' //          409 to the save itself: the core is still working on this very key (it holds it for two minutes)
   | 'unauthorized' //  the core's 401: this device was revoked
@@ -41,21 +44,24 @@ export type Verdict =
     lists no other 409 (the sentence that comes with it follows the language, so it is not compared). */
 export function verdict(r: Refusal): Verdict {
   if (r.status === 0 || r.status >= 500 || r.status === 429) return 'later';
-  if (!r.code) return 'not_core';
+  if (!r.code) return r.status >= 200 && r.status < 300 ? 'not_reached' : 'not_core';
   if (r.status === 401) return 'unauthorized';
   if (r.status === 409 && r.at === 'save') return 'busy';
   return 'rejected';
 }
 
 /** What a save that was pressed just now does with the answer.
-    `queue`: it waits in the queue, as `entry`, and is sent again by itself;
+    `queue`: it waits in the queue, as `entry`, and is sent again by itself; `notCore` when it waits because a 2xx
+    came back that is not the core's (the sentence then says that KeepEssence cannot be reached right now);
     `gave_up`: the core still answered 409 at BUSY_GIVE_UP_AT (see there);
     `fail`: it is said to be not saved, with the reason. */
-export type Pressed = { then: 'queue'; entry: PendingSave } | { then: 'unauthorized' } | { then: 'gave_up' } | { then: 'fail' };
+export type Pressed = { then: 'queue'; entry: PendingSave; notCore?: true } | { then: 'unauthorized' } | { then: 'gave_up' } | { then: 'fail' };
 
 export function onDirect(entry: PendingSave, r: Refusal, now: number): Pressed {
   const v = verdict(r);
   if (v === 'later') return { then: 'queue', entry: r.status === 0 ? entry : { ...entry, reached: true } };
+  /* never "saved", and never dropped: it was not the core that said 2xx (extension#29) */
+  if (v === 'not_reached') return { then: 'queue', entry: { ...entry, reached: true }, notCore: true };
   if (v === 'busy') {
     const kept = afterBusy(entry, now);
     return kept ? { then: 'queue', entry: { ...kept, reached: true } } : { then: 'gave_up' };
@@ -69,7 +75,7 @@ export function onDirect(entry: PendingSave, r: Refusal, now: number): Pressed {
     about the request and its key, and is never shown. */
 export function onReplay(r: Refusal, reason: string): SendOutcome {
   const v = verdict(r);
-  if (v === 'later' || v === 'not_core') return r.status === 0 ? { kind: 'later' } : { kind: 'later', reached: true };
+  if (v === 'later' || v === 'not_core' || v === 'not_reached') return r.status === 0 ? { kind: 'later' } : { kind: 'later', reached: true };
   if (v === 'unauthorized') return { kind: 'unauthorized' };
   if (v === 'busy') return { kind: 'busy' };
   return { kind: 'rejected', reason };
@@ -103,7 +109,7 @@ export function afterBusy(entry: PendingSave, now: number): PendingSave | null {
 /* ---------------------------------------------------------------- sending what waits */
 
 export type SendOutcome =
-  | { kind: 'done' } //          the core answered: saved or duplicate
+  | { kind: 'done' } //          the core answered: saved or duplicate (its own answer, as lib/api.ts tells it)
   | { kind: 'later'; reached?: true } // no answer; or (`reached`) the core is busy or the answer is not the core's: keep it and stop for now
   | { kind: 'busy' } //          the core is still working on this key: keep it, not before two minutes
   | { kind: 'unauthorized' } //  the device was revoked: keep it and stop

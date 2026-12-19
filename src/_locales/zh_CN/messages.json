@@ -15,6 +15,7 @@
   "not_saved": { "message": "没存入。" },
   "not_connected": { "message": "还没存入，排着队。这个浏览器还没接入，接入后自动存入。" },
   "queued_busy": { "message": "还没存入，排着队。KeepEssence 那边这会儿有点忙，好了就自动存入，不用再点。" },
+  "queued_not_core": { "message": "还没存入，排着队。现在连不上 KeepEssence，连上后自动存入，不用再点。" },
   "gave_up_busy": { "message": "没存入。KeepEssence 那边一直没处理完，请回到那个网页再存一次。" },
   "why_not_web": { "message": "这个页面不是网页" },
   "why_permission": { "message": "浏览器还没允许扩展访问你填的地址" },
