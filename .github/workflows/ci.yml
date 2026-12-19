@@ -36,3 +36,45 @@ jobs:
           node dev/release-zip.mjs 99.0.0
           unzip -p keepessence-extension.zip manifest.json | grep '"version": "99.0.0"'
           if node dev/release-zip.mjs --check keepessence-extension.zip 99.0.1; then echo "a ZIP of 99.0.0 passed as 99.0.1"; exit 1; fi
+
+  # The browser cases (tests/e2e/), against the fake core, in the Chromium that Playwright ships.
+  # The cases of one file build on each other (the browser is connected by the first and stays so),
+  # so the files run whole. Two of the cases make the browser raise a system notification
+  # ("E3 where a page cannot be scripted ..." and "packaged build: the browser's own page is not
+  # saved ..."): they are not run on a person's desk, so this runner is where they run.
+  # The one case that needs the deployed core ("online: ...") skips itself: KE_ONLINE is not set
+  # here, and no credential of any account is given to this workflow.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - name: Playwright's own Chromium
+        run: npx playwright install --with-deps chromium
+      - name: browser cases
+        run: |
+          set -o pipefail
+          npm run test:e2e 2>&1 | tee e2e.log
+      # The run must really have held the two notification cases, and they must have passed:
+      # a case that is left out is not listed at all, so "nothing red" would not show it.
+      - name: the two notification cases ran and passed
+        run: |
+          for name in \
+            'E3 where a page cannot be scripted: a badge on the button and a system notification' \
+            "packaged build: the browser's own page is not saved; a badge says so"
+          do
+            if grep -E "^[[:space:]]*(ok [0-9]+ - |✔ )" e2e.log | grep -v -E '# (SKIP|TODO)' | grep -F -q -- "$name"; then
+              echo "ran and passed: $name"
+            else
+              echo "::error::did not run and pass: $name"
+              exit 1
+            fi
+          done
+          grep -E '^(# |ℹ )(tests|pass|fail|cancelled|skipped|todo|duration_ms) ' e2e.log | tee -a "$GITHUB_STEP_SUMMARY"
