@@ -32,7 +32,7 @@
   "opt_title": { "message": "Save to KeepEssence" },
   "opt_how": { "message": "Click the KeepEssence button in the toolbar, or press $1: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you." },
   "opt_how_nokey": { "message": "Click the KeepEssence button in the toolbar: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you." },
-  "opt_how_nokey_hint": { "message": "No keyboard shortcut is set. You can set one in the browser under Extensions › Keyboard shortcuts." },
+  "opt_how_nokey_hint": { "message": "No keyboard shortcut is set. Open Extensions › Manage extensions in the browser menu, then choose Keyboard shortcuts on the left to set one." },
   "opt_images": { "message": "Saved images are processed on your device first; the original isn't uploaded." },
   "opt_connect": { "message": "Connect" },
   "opt_name_label": { "message": "Name of this browser" },
@@ -63,5 +63,5 @@
   "opt_server_grant_button": { "message": "Allow" },
   "opt_unreachable": { "message": "KeepEssence could not be reached" },
   "opt_privacy_title": { "message": "What it can see" },
-  "opt_privacy": { "message": "This extension works only when you press it. It reads the address and title of the current page and the text you selected, or the link or image you right-clicked, and saves that to your KeepEssence. It reads no other page and nothing else, and collects no data. When you are not pressing it, it does one thing only: it sends what is queued. It cannot see what you saved before. When you install it the browser lists two things: reading and changing your data on keepessence.app (that is your KeepEssence), and showing notifications. It does not ask again, except once if you change the address to one you host yourself." }
+  "opt_privacy": { "message": "This extension works only when you press it. It reads the address and title of the current page and the text you selected, or the link or image you right-clicked, and saves that to your KeepEssence. It reads no other page and nothing else, and collects no data. When you are not pressing it, it does one thing only: it sends what is queued. It cannot see what you saved before. It asks the browser for two things: reading and changing your data on keepessence.app (that is your KeepEssence), and showing notifications. The browser asks you only once, if you change the address to one you host yourself." }
 }

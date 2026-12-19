@@ -146,3 +146,25 @@ test('the sentence for a save that waits because the answer was not KeepEssence\
     for (const [key, m] of Object.entries(messages)) assert.ok(!/先登录|登录后就好|sign in first/i.test(m.message ?? ''), `${lang} ${key}`);
   }
 });
+
+// extension#39: what the options page says the extension asks the browser for. Loaded unpacked, the browser lists
+// nothing when the extension is installed, so the page says what the extension asks for, not what the browser lists.
+// One sentence of `opt_privacy` changed, its last; what stands before it is as it was. The words are the
+// user-experience review's, taken from the ticket by program.
+const ASKS_FOR = {
+  zh_CN: '它向浏览器要了两样：读写 keepessence.app 上的数据（那是你的 KeepEssence）、显示通知。只有改成自己架设的地址时，浏览器才会问你一次。',
+  en: 'It asks the browser for two things: reading and changing your data on keepessence.app (that is your KeepEssence), and showing notifications. The browser asks you only once, if you change the address to one you host yourself.',
+};
+
+test('the options page says what the extension asks the browser for, in both locale files word for word (extension#39)', () => {
+  for (const lang of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
+    const privacy = messages.opt_privacy?.message ?? '';
+    assert.ok(privacy.endsWith(ASKS_FOR[lang]), lang);
+    // what stands before it is as it was
+    assert.ok(privacy.startsWith(lang === 'zh_CN' ? '这个扩展只在你点它的时候工作。' : 'This extension works only when you press it. '), lang);
+    assert.ok(privacy.slice(0, -ASKS_FOR[lang].length).endsWith(lang === 'zh_CN' ? '它也看不到你存入过的东西。' : 'It cannot see what you saved before. '), lang);
+    // nothing the extension shows says that the browser lists something at install, or that it does not ask again
+    for (const [key, m] of Object.entries(messages)) assert.ok(!/安装时浏览器|之后不再问|When you install it|does not ask again/i.test(m.message ?? ''), `${lang} ${key}`);
+  }
+});
