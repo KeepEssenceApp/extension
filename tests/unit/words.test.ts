@@ -42,3 +42,56 @@ test('the sentences of saving do not mention tags (A6)', () => {
   assert.ok(Object.keys(SAVE_MESSAGES).length > 0);
   assert.ok(!mentionsTags(JSON.stringify(SAVE_MESSAGES)));
 });
+
+// extension#17: the sentences the user-experience review settled, word for word. Punctuation, quotation marks and
+// "$1" count: one character changed here is a change of wording, and that needs a new ruling, not an edit.
+// The Chinese `opt_code_say` names the permission as the web app's Devices page does: 「管理」 (web src/i18n/zh.ts,
+// "tier.manage"); if the web app renames it, this sentence follows.
+// `opt_disconnect` and `opt_disconnect_failed` were looked at in the same review and stay as they are.
+const SETTLED: Record<string, { zh_CN: string; en: string }> = {
+  opt_connected_hint: {
+    zh_CN: '在 KeepEssence 的「设置 › 设备」里可以改名和撤销。',
+    en: 'Rename or revoke it in KeepEssence under Settings › Devices.',
+  },
+  not_connected: {
+    zh_CN: '还没存入，排着队。这个浏览器还没接入，接入后自动存入。',
+    en: 'Not saved yet, queued. This browser isn’t connected; it’ll be saved once you connect.',
+  },
+  opt_disconnect_hint: {
+    zh_CN: '断开会撤销这个浏览器，马上生效。',
+    en: 'Disconnecting revokes this browser. It takes effect at once.',
+  },
+  why_status: {
+    zh_CN: 'KeepEssence 那边出了点问题（$1）',
+    en: 'something went wrong at KeepEssence ($1)',
+  },
+  opt_code_say: {
+    zh_CN: '在一台有「管理」权限的设备上打开 KeepEssence，核对这个短码，点「允许」。',
+    en: 'Open KeepEssence on a device with the Manage permission, check this code, and press Allow.',
+  },
+  opt_connected: {
+    zh_CN: '已接入，这个浏览器叫「$1」。权限是只存入：它看不到你存入的任何内容。',
+    en: 'Connected. This browser is called “$1”. Its permission is Save only: it cannot see anything you saved.',
+  },
+  opt_disconnect: { zh_CN: '断开', en: 'Disconnect' },
+  opt_disconnect_failed: { zh_CN: '没断开：$1', en: 'Not disconnected: $1' },
+};
+
+test('the settled sentences are in both locale files word for word (extension#17)', () => {
+  for (const lang of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
+    for (const [key, settled] of Object.entries(SETTLED)) assert.equal(messages[key]?.message, settled[lang], `${lang} ${key}`);
+  }
+});
+
+// The web app calls it a permission. The contract's field is still named `tier`; that name is code, never shown.
+const saysTier = (text: string) => /\btiers?\b/i.test(text);
+
+test('nothing the English interface shows says "tier" (extension#17)', () => {
+  const messages = JSON.parse(read('_locales/en/messages.json')) as Record<string, { message?: string }>;
+  assert.ok(Object.keys(messages).length > 0);
+  for (const [key, entry] of Object.entries(messages)) assert.ok(!saysTier(entry.message ?? ''), `en ${key}: ${entry.message}`);
+  const html = read('options.html').replace(/<(script|style)[\s\S]*?<\/\1>/g, '');
+  assert.ok(!saysTier(html.replace(/<[^>]*>/g, ' ')), 'options.html text');
+  for (const match of html.matchAll(/\b(?:title|placeholder|aria-label|alt)="([^"]*)"/g)) assert.ok(!saysTier(match[1] ?? ''), `options.html attribute: ${match[1]}`);
+});
