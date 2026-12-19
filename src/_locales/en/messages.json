@@ -28,7 +28,8 @@
 
   "opt_title": { "message": "Save to KeepEssence" },
   "opt_how": { "message": "Click the KeepEssence button in the toolbar, or press $1: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you." },
-  "opt_how_nokey": { "message": "no shortcut set" },
+  "opt_how_nokey": { "message": "Click the KeepEssence button in the toolbar: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you." },
+  "opt_how_nokey_hint": { "message": "No keyboard shortcut is set. You can set one in the browser under Extensions › Keyboard shortcuts." },
   "opt_images": { "message": "Saved images are processed on your device first; the original isn't uploaded." },
   "opt_connect": { "message": "Connect" },
   "opt_name_label": { "message": "Name of this browser" },
