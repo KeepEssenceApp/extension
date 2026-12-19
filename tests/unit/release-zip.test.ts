@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
-import { ASSET, checkZipVersion, generateNotes, INSTALL_NOTES, installNotes, zipVersion } from '../../dev/release-zip.mjs';
+import { ASSET, checkZipVersion, generateNotes, INSTALL_NOTES, installNotes, installText, zipVersion } from '../../dev/release-zip.mjs';
 
 // extension#8: the v1.2.1 and v1.2.2 ZIPs both said 1.0.0 in manifest.json. The release now builds the ZIP as the
 // version it is about to get and checks that file before it is uploaded (dev/release-zip.mjs). The ZIPs here are
@@ -119,48 +119,96 @@ test('.releaserc.json runs the check before anything is published, on the file i
   );
 });
 
-/* extension#16: the extension is in no store, so the page of every release says how to install the ZIP, and that an
-   extension loaded unpacked never updates itself. The release run writes it (the `generateNotes` step of this
-   plugin), so no release page is edited by hand. */
-test('every release page says how to install: one paragraph in Chinese, one in English, after the list of changes', () => {
+/* extension#16, extension#22: the extension is in no store, so the page of every release says how to install the ZIP
+   and connect it, and that an extension loaded unpacked never updates itself. The release run writes it (the
+   `generateNotes` step of this plugin), so no release page is edited by hand.
+   The words are the user-experience review's (extension#22: the ticket, with step 4 in Chinese from its comment
+   7863875120 and step 5 from its comment 7864563145). Punctuation and quotation marks count: one character changed
+   here is a change of wording, and that needs a new ruling, not an edit. */
+const SETTLED = {
+  zh: {
+    steps: [
+      '1. 下载下面的 `keepessence-extension.zip`，解压到一个以后不会删的文件夹。',
+      '2. 在浏览器地址栏打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`）。',
+      '3. 打开右上角的「开发者模式」。',
+      '4. 开了「开发者模式」后，上面会多出一排按钮。点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」），选刚才解压出来的那个文件夹。',
+      '5. 浏览器会自己打开扩展的选项页，上面有一个短码。点「打开 KeepEssence」，在打开的页面上核对短码，点「允许」。',
+      '6. 点工具栏上的拼图图标，把「存入到 KeepEssence」固定到工具栏。以后点它一下，就存入当前网页。',
+    ],
+    update: '这样装的扩展不会自己更新。出新版时：再下载，解压到同一个文件夹（盖掉旧的），回到第 2 步那一页，在扩展的卡片上点一下刷新。',
+  },
+  en: {
+    steps: [
+      '1. Download `keepessence-extension.zip` below and unpack it into a folder you will keep.',
+      '2. Open `chrome://extensions` in the address bar (`edge://extensions` in Edge, `brave://extensions` in Brave).',
+      '3. Switch on “Developer mode” at the top right.',
+      '4. Click “Load unpacked” and choose the folder you just unpacked.',
+      '5. The browser opens the extension’s options page by itself, showing a short code. Press “Open KeepEssence”, check the short code on the page that opens, and press Allow.',
+      '6. Click the puzzle-piece icon in the toolbar and pin “Save to KeepEssence”. From then on, one click saves the page you are on.',
+    ],
+    update: 'An extension installed this way does not update itself. For a new version: download it again, unpack it into the same folder (replacing the old files), go back to the page from step 2 and press the reload button on the extension’s card.',
+  },
+};
+const readme = () => readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+/** README.md from one heading up to another */
+const between = (text: string, from: string, to: string) => {
+  const [start, end] = [text.indexOf(from), text.indexOf(to)];
+  assert.ok(start >= 0 && end > start, `README.md has ${JSON.stringify(from)} and, after it, ${JSON.stringify(to)}`);
+  return text.slice(start, end);
+};
+
+test('every release page says how to install, in the settled words: the steps and the paragraph about updating, in Chinese and then in English, after the list of changes', () => {
   const notes = generateNotes();
   assert.equal(notes, installNotes());
-  const paragraphs = notes.trim().split('\n\n');
-  assert.deepEqual(paragraphs, ['### 装上 · Install', INSTALL_NOTES.zh, INSTALL_NOTES.en]);
-  for (const p of [INSTALL_NOTES.zh, INSTALL_NOTES.en]) assert.ok(!p.includes('\n'), 'each is one paragraph');
-  // the file a person is told to download is the file the release uploads
-  for (const p of [INSTALL_NOTES.zh, INSTALL_NOTES.en]) assert.ok(p.includes(`\`${ASSET}\``));
-  // developer mode, then load unpacked
-  assert.match(INSTALL_NOTES.zh, /打开右上角的「开发者模式」，点「加载已解压的扩展程序」/);
-  assert.match(INSTALL_NOTES.en, /switch on “Developer mode” at the top right, click “Load unpacked”/);
+  assert.deepEqual(INSTALL_NOTES, SETTLED);
+  assert.equal(notes, `### 装上 · Install\n\n${installText('zh')}\n\n${installText('en')}\n`);
+  for (const lang of ['zh', 'en'] as const) {
+    const { steps, update } = SETTLED[lang];
+    assert.equal(installText(lang), `${steps.join('\n')}\n\n${update}`);
+    // six steps, numbered, one to a line; then one paragraph
+    assert.deepEqual(steps.map((s) => s.slice(0, 3)), ['1. ', '2. ', '3. ', '4. ', '5. ', '6. ']);
+    for (const line of [...steps, update]) assert.ok(!line.includes('\n'), line);
+    // the file a person is told to download is the file the release uploads
+    assert.ok(steps[0]?.includes(`\`${ASSET}\``));
+  }
   // it does not update itself: every version is downloaded, unpacked and reloaded by hand
-  assert.match(INSTALL_NOTES.zh, /不会自动更新。.*每出一版，都要自己再下载，解压到同一个文件夹，然后到扩展卡片上点一下刷新。$/);
-  assert.match(INSTALL_NOTES.en, /does not update itself\. .*for every new version, download it again, unpack it into the same folder, then press the reload button on the extension’s card\.$/);
+  assert.match(SETTLED.zh.update, /^这样装的扩展不会自己更新。/);
+  assert.match(SETTLED.en.update, /^An extension installed this way does not update itself\. /);
   // a release page is not the place for a credential, an account or an address other than the browser's own pages
   assert.ok(!/https?:\/\//.test(notes));
 });
 
-test('the install paragraphs use README.md\'s own sentences wherever it has one', () => {
-  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
-  const fromReadme = {
-    zh: [
-      '下载 `keepessence-extension.zip`，解压到一个不会删的文件夹',
-      '打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`），打开右上角的「开发者模式」，点「加载已解压的扩展程序」，选',
-      '选解压出来的那个文件夹。',
-      '装好后浏览器会自己打开扩展的选项页。从拼图图标的菜单里把「存入到 KeepEssence」固定到工具栏。',
-      '浏览器记的是目录，不是副本：',
-      '到扩展卡片上点一下刷新。',
-    ],
-    en: ['unpack it into a folder you will keep', 'pen `chrome://extensions`', 'choose that folder'],
-  };
-  // "下载下面的": on a release page the file is in the list under the text, so one word is added to README's sentence
-  const said = { zh: INSTALL_NOTES.zh.replace('下载下面的 ', '下载 '), en: INSTALL_NOTES.en };
-  for (const lang of ['zh', 'en'] as const) {
-    for (const sentence of fromReadme[lang]) {
-      assert.ok(readme.includes(sentence), `README.md no longer says: ${sentence}`);
-      assert.ok(said[lang].includes(sentence), `the release page does not say, as README.md does: ${sentence}`);
-    }
+test('README.md says how to install in the release page\'s words, word for word, in Chinese and in English (extension#22)', () => {
+  const section = between(readme(), '\n## 装上\n', '\n## 接入\n');
+  for (const lang of ['zh', 'en'] as const) assert.ok(section.includes(`\n\n${installText(lang)}\n\n`), `README.md does not say, as the release page does (${lang}):\n${installText(lang)}`);
+  // step 1 says "below": on a release page the file is in the list under the text; in README.md its link is under the steps
+  const link = `(https://github.com/KeepEssenceApp/extension/releases/latest/download/${ASSET})`;
+  assert.ok(section.indexOf(link) > section.indexOf(installText('en')), 'the link to the file is under the steps');
+  // the steps are said once: building it yourself points at them and does not say them again in other words
+  for (const lang of ['zh', 'en'] as const) assert.equal(section.split(SETTLED[lang].steps[2] ?? '').length, 2, `step 3 is in README.md once (${lang})`);
+  assert.ok(!section.includes('点「加载已解压的扩展程序」，选'), 'the earlier wording of loading it is gone');
+});
+
+test('the names the steps quote are the ones the extension shows: the button of the options page, and the extension in the browser\'s menu (extension#22)', () => {
+  for (const [lang, locale, open, close] of [['zh', 'zh_CN', '「', '」'], ['en', 'en', '“', '”']] as const) {
+    const messages = JSON.parse(readFileSync(new URL(`../../src/_locales/${locale}/messages.json`, import.meta.url), 'utf8')) as Record<string, { message: string }>;
+    assert.ok(SETTLED[lang].steps[4]?.includes(`${open}${messages.opt_code_open?.message}${close}`), `${lang}: step 5 names the button as the options page does`);
+    assert.ok(SETTLED[lang].steps[5]?.includes(`${open}${messages.ext_name?.message}${close}`), `${lang}: step 6 names the extension as the browser lists it`);
   }
+});
+
+test('README.md says how to connect in the settled words, and what disconnecting does as the options page says it (extension#22)', () => {
+  const section = between(readme(), '\n## 接入\n', '\n### 自己架设的 KeepEssence\n');
+  assert.ok(section.includes('\n2. 点选项页上的「打开 KeepEssence」，在打开的页面上核对短码，点「允许」。也可以在另一台设备上允许：那台设备要有「管理」权限，在 KeepEssence 的「设置 › 设备」里输入这个短码。\n'));
+  assert.ok(section.includes('「断开」会撤销这个浏览器，马上生效。'));
+  // the options page says the same (extension#17): 「断开」 is its button, and the sentence is the one under it
+  const zh = JSON.parse(readFileSync(new URL('../../src/_locales/zh_CN/messages.json', import.meta.url), 'utf8')) as Record<string, { message: string }>;
+  const button = zh.opt_disconnect?.message ?? '';
+  const hint = zh.opt_disconnect_hint?.message ?? '';
+  assert.ok(button && hint.startsWith(button));
+  assert.ok(section.includes(`「${button}」${hint.slice(button.length)}`));
+  // the earlier wordings are gone
+  for (const old of ['在一台管理档的设备上打开 KeepEssence', '会撤销这个设备，立即生效']) assert.ok(!readme().includes(old), old);
 });
 
 test('.releaserc.json lets this plugin add to the release page, after the list of changes', () => {

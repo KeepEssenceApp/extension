@@ -26,8 +26,25 @@ Status: open for the internal beta. The version of the package you downloaded is
 
 ## 装上
 
-不想自己构建的话：到 [最新的发布](https://github.com/KeepEssenceApp/extension/releases/latest) 下载 `keepessence-extension.zip`，解压到一个不会删的文件夹，然后从下面「打开 `chrome://extensions`」那一步接着做，选解压出来的那个文件夹。
-Without building it: download `keepessence-extension.zip` from the [latest release](https://github.com/KeepEssenceApp/extension/releases/latest), unpack it into a folder you will keep, then continue below from “open `chrome://extensions`” and choose that folder.
+1. 下载下面的 `keepessence-extension.zip`，解压到一个以后不会删的文件夹。
+2. 在浏览器地址栏打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`）。
+3. 打开右上角的「开发者模式」。
+4. 开了「开发者模式」后，上面会多出一排按钮。点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」），选刚才解压出来的那个文件夹。
+5. 浏览器会自己打开扩展的选项页，上面有一个短码。点「打开 KeepEssence」，在打开的页面上核对短码，点「允许」。
+6. 点工具栏上的拼图图标，把「存入到 KeepEssence」固定到工具栏。以后点它一下，就存入当前网页。
+
+这样装的扩展不会自己更新。出新版时：再下载，解压到同一个文件夹（盖掉旧的），回到第 2 步那一页，在扩展的卡片上点一下刷新。
+
+1. Download `keepessence-extension.zip` below and unpack it into a folder you will keep.
+2. Open `chrome://extensions` in the address bar (`edge://extensions` in Edge, `brave://extensions` in Brave).
+3. Switch on “Developer mode” at the top right.
+4. Click “Load unpacked” and choose the folder you just unpacked.
+5. The browser opens the extension’s options page by itself, showing a short code. Press “Open KeepEssence”, check the short code on the page that opens, and press Allow.
+6. Click the puzzle-piece icon in the toolbar and pin “Save to KeepEssence”. From then on, one click saves the page you are on.
+
+An extension installed this way does not update itself. For a new version: download it again, unpack it into the same folder (replacing the old files), go back to the page from step 2 and press the reload button on the extension’s card.
+
+下载 · Download：[`keepessence-extension.zip`](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip)（[最新的发布](https://github.com/KeepEssenceApp/extension/releases/latest) · [latest release](https://github.com/KeepEssenceApp/extension/releases/latest)）
 
 自己构建：
 
@@ -38,17 +55,17 @@ npm ci
 npm run build      # 生成 dist/ 和 keepessence-extension-<版本>.zip
 ```
 
-打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`），打开右上角的「开发者模式」，点「加载已解压的扩展程序」，选 `dist/` 这个目录。装好后浏览器会自己打开扩展的选项页。从拼图图标的菜单里把「存入到 KeepEssence」固定到工具栏。
+然后照上面的第 2 步到第 6 步做，第 4 步选 `dist/` 这个目录。
 
 浏览器记的是目录，不是副本：重新 `npm run build` 之后，到扩展卡片上点一下刷新。快捷键在 `chrome://extensions/shortcuts` 里可以改；如果 `Alt+Shift+S` 被别的扩展占了，要在那里手动设一次。
 
 ## 接入
 
 1. 选项页上显示一个短码（比如 `K7M-2QX`）和这个浏览器的名称（缺省是「Chrome on Mac」这样，可以改；改了会换一个短码）。
-2. 在一台管理档的设备上打开 KeepEssence（选项页上的「打开 KeepEssence」会打开允许页），核对短码，点「允许」。
+2. 点选项页上的「打开 KeepEssence」，在打开的页面上核对短码，点「允许」。也可以在另一台设备上允许：那台设备要有「管理」权限，在 KeepEssence 的「设置 › 设备」里输入这个短码。
 3. 选项页变成「已接入，这个浏览器叫……」。之后选项页上只有三样：名称、KeepEssence 地址、「断开」。
 
-短码 10 分钟有效，只能用一次；过期或被拒绝后点「再取一个短码」。「断开」会撤销这个设备，立即生效。在 KeepEssence 的「设置 › 设备」里也可以改名和撤销；被撤销后，下一次存入会排着队，并打开选项页让你重新接入。
+短码 10 分钟有效，只能用一次；过期或被拒绝后点「再取一个短码」。「断开」会撤销这个浏览器，马上生效。在 KeepEssence 的「设置 › 设备」里也可以改名和撤销；被撤销后，下一次存入会排着队，并打开选项页让你重新接入。
 
 还没接入就点了存入：这一条排着队，接入后自动存入。
 
