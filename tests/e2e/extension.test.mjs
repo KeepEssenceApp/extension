@@ -168,6 +168,52 @@ test('W8 the options page: the card is 20px, the address field 14px, the save bu
   await page.close();
 });
 
+test('the options page and the keyboard shortcut: with one the sentence names it; without one it is not mentioned, and a small line below says where to set one (extension#24)', T, async () => {
+  /* what the browser answers about the shortcut is put in place of its answer, so that both states are seen in any
+     browser; `given` undefined leaves the browser's own answer */
+  const page = async (given) => {
+    const p = await context.newPage();
+    if (given) await p.addInitScript((list) => (chrome.commands.getAll = async () => list), given);
+    await p.goto(`chrome-extension://${id}/options.html`);
+    await p.waitForLoadState();
+    await until('the sentence about saving', async () => ((await p.locator('#how').textContent()) ?? '').length > 0);
+    return p;
+  };
+  const small = (p) => p.locator('#how-nokey');
+  const sizeOf = (locator) => locator.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+
+  const withKey = await page([{ name: 'save-page', shortcut: 'Alt+Shift+S', description: '' }]);
+  assert.equal(await withKey.locator('#how').textContent(), await word('opt_how', 'Alt+Shift+S'));
+  assert.ok((await withKey.locator('#how').textContent()).includes('Alt+Shift+S'));
+  assert.equal(await small(withKey).isHidden(), true, 'with a shortcut there is no small line');
+  assert.equal(await small(withKey).textContent(), '');
+  await withKey.close();
+
+  for (const none of [[{ name: 'save-page', shortcut: '', description: '' }], [{ name: 'another', shortcut: 'Alt+Shift+S' }]]) {
+    const without = await page(none);
+    const lead = await without.locator('#how').textContent();
+    assert.equal(lead, await word('opt_how_nokey'));
+    assert.ok(!/Alt\+Shift\+S|\$1|或按|or press/.test(lead), `the sentence does not mention a shortcut: ${lead}`);
+    assert.ok(!lead.includes(await word('opt_how_nokey_hint')));
+    assert.equal(await small(without).isVisible(), true, 'the small line is shown');
+    assert.equal(await small(without).textContent(), await word('opt_how_nokey_hint'));
+    /* a small line of its own, under the sentence */
+    assert.ok((await sizeOf(small(without))) < (await sizeOf(without.locator('#how'))), 'smaller than the sentence');
+    const [above, below] = [await without.locator('#how').boundingBox(), await small(without).boundingBox()];
+    assert.ok(below.y >= above.y + above.height, 'under the sentence, not beside it');
+    await without.close();
+  }
+
+  /* and with the browser's own answer, whichever it is here */
+  const own = await page();
+  const key = await own.evaluate(async () => (await chrome.commands.getAll()).find((c) => c.name === 'save-page')?.shortcut ?? '');
+  console.log(`# the shortcut this browser gave: ${key ? JSON.stringify(key) : 'none'}`);
+  assert.equal(await own.locator('#how').textContent(), key ? await word('opt_how', key) : await word('opt_how_nokey'));
+  assert.equal(await small(own).isHidden(), !!key);
+  if (!key) assert.equal(await small(own).textContent(), await word('opt_how_nokey_hint'));
+  await own.close();
+});
+
 test('E2 E3 toolbar button: one press saves the page and says one sentence, with no window to dismiss', T, async () => {
   const page = await open(`${site.url}/toolbar`);
   const pagesBefore = context.pages().length;

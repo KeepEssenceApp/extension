@@ -28,7 +28,8 @@
 
   "opt_title": { "message": "存入到 KeepEssence" },
   "opt_how": { "message": "点工具栏上的 KeepEssence 按钮，或按 $1：存入当前网页；有选中的文字时一起存入。在网页、选中的文字、链接或图片上点右键：存入它。存入了、之前存过，或者没存入，页面右下角都会说一句。" },
-  "opt_how_nokey": { "message": "还没设快捷键" },
+  "opt_how_nokey": { "message": "点工具栏上的 KeepEssence 按钮：存入当前网页；有选中的文字时一起存入。在网页、选中的文字、链接或图片上点右键：存入它。存入了、之前存过，或者没存入，页面右下角都会说一句。" },
+  "opt_how_nokey_hint": { "message": "快捷键还没设上。在浏览器的「扩展程序 › 键盘快捷键」里可以给它设一个。" },
   "opt_images": { "message": "存入的图片会先在你的设备上处理，原图不上传。" },
   "opt_connect": { "message": "接入" },
   "opt_name_label": { "message": "这个浏览器的名称" },

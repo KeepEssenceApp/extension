@@ -2,6 +2,7 @@
    in KeepEssence; the credential is never shown), then the name, the address and "disconnect".
    Nothing the user saved is shown here or anywhere in this extension. */
 import * as api from './lib/api.ts';
+import { howLines } from './lib/how.ts';
 import { deviceName, serverOrigin } from './lib/items.ts';
 import { langOf } from './lib/messages.ts';
 import { DEFAULT_SERVER, mayReach, originPattern, read, remove, serverAddress, write } from './lib/store.ts';
@@ -205,6 +206,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 void (async () => {
   const key = (await chrome.commands.getAll()).find((c) => c.name === 'save-page')?.shortcut;
-  $('how').textContent = t('opt_how', key || t('opt_how_nokey'));
+  const how = howLines(key, t);
+  $('how').textContent = how.lead;
+  show($('how-nokey'), how.hint);
   await init();
 })();
