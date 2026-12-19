@@ -497,6 +497,27 @@ const waitingLine = () => options.locator('#queued-line');
 const waitsByItself = (n) => until(`the options page to say ${n} queued, saved by itself`, async () => (await waitingLine().textContent()) === (await word('opt_queued_busy', String(n))));
 const nothingWaits = () => until('the options page to say nothing about a queue', () => waitingLine().isHidden());
 const clearNotifications = () => inWorker(() => new Promise((ok) => chrome.notifications.getAll((all) => Promise.all(Object.keys(all).map((n) => chrome.notifications.clear(n))).then(ok))));
+/* What a page says is one element, which a later sentence replaces, and the sentence of a queued save stays for six
+   seconds. So "nothing else was said" cannot be told by counting that element while the press's own sentence is
+   still there: every sentence is collected until the page says nothing more. */
+async function saidUntilSilent(page) {
+  const seen = new Set();
+  await until(
+    'the page to say nothing more',
+    async () => {
+      const now = await page.locator('#keepessence-toast .text').allTextContents();
+      for (const text of now) seen.add(text);
+      return now.length === 0;
+    },
+    10000,
+  );
+  return [...seen];
+}
+/* where a queued save that ended is spoken about: not in a page */
+const saidOutsideThePage = async () => ({
+  notifications: Object.keys(await inWorker(() => new Promise((ok) => chrome.notifications.getAll(ok)))).length,
+  badge: await inWorker(() => chrome.action.getBadgeText({})),
+});
 const savesOf = (pageUrl) => backend.fake.state.requests.filter((r) => r.method === 'POST' && r.path === '/v1/items' && r.body?.url === pageUrl);
 const wake = () => inWorker(() => void self.dispatchEvent(new Event('online'))); // the queue is looked at again
 
@@ -550,11 +571,13 @@ test('E3 the core is still working on the same key (409): the save is kept and n
   if (!backend.fake) return t.skip('a real core cannot be made to hold a key from here; covered against the fake core');
   const pageUrl = `${site.url}/still-working-on-it`;
   const page = await open(pageUrl);
+  const waiting = await WAITING();
   let kept;
   try {
     backend.fake.state.stillWorking = true;
+    await clearNotifications();
     await press(page);
-    await expectToast(page, await WAITING()); // the same sentence as for a 5xx or a 429
+    await expectToast(page, waiting); // the same sentence as for a 5xx or a 429
     const queue = await stored('queue');
     assert.equal(queue.length, 1, 'it waits in the queue');
     kept = queue[0];
@@ -596,6 +619,10 @@ test('E3 the core is still working on the same key (409): the save is kept and n
   assert.deepEqual(sent.at(-1).body, sent[0].body, 'and the same body');
   await sleep(800);
   assert.equal((await itemsWith((i) => i.url === pageUrl)).length, 1, 'saved once');
+  /* never reported as failed, neither in the page nor outside it. The press's own sentence is still on the page at
+     this point (it stays six seconds and the save arrived sooner): until it has left, it is the only one there. */
+  assert.deepEqual((await saidUntilSilent(page)).filter((text) => text !== waiting), [], 'the page said nothing but that the save waits');
+  assert.deepEqual(await saidOutsideThePage(), { notifications: 0, badge: '' }, 'no notification and no mark on the button');
   assert.equal(await page.locator('#keepessence-toast').count(), 0, 'sent silently, and never reported as failed');
   await nothingWaits();
   await page.close();
