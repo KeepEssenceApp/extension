@@ -56,6 +56,7 @@
   "opt_disconnect_failed": { "message": "Not disconnected: $1" },
   "opt_queued": { "message": "$1 queued. They will be saved when you are online and connected." },
   "opt_queued_busy": { "message": "$1 queued; they’ll be saved automatically." },
+  "opt_queued_connect": { "message": "$1 queued, not saved yet. Once you connect, they’ll be saved automatically. No need to press again." },
   "opt_advanced": { "message": "A KeepEssence you host yourself" },
   "opt_server_label": { "message": "KeepEssence address" },
   "opt_server_hint": { "message": "Change it only if you host your own. The browser asks once whether the extension may reach it; after a change you connect again, and queued items are not carried over." },

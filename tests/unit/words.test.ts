@@ -191,3 +191,30 @@ test('the sentences for a selection on a page that was saved before are in both 
     for (const [key, m] of Object.entries(messages)) assert.ok(!/选中的文字没有另存|The selected text was not saved/.test(m.message ?? ''), `${lang} ${key}`);
   }
 });
+
+// extension#39: a press before this browser is connected puts the save in the queue and opens the options page. The
+// page says so at the top of the card that connects, under its title, as a sentence of the body's size; the small
+// grey line at the bottom of that card is no longer what says it. The words are the user-experience review's, taken
+// from the ticket by program ("$1" is the number that wait).
+const WAITS_TO_CONNECT = {
+  zh_CN: '有 $1 条还没存入，排着队。接入后自动存入，不用再点。',
+  en: '$1 queued, not saved yet. Once you connect, they’ll be saved automatically. No need to press again.',
+};
+
+test('the sentence for saves that wait for this browser to be connected is in both locale files word for word, and the options page has it at the top of the card (extension#39)', () => {
+  for (const lang of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
+    assert.equal(messages.opt_queued_connect?.message, WAITS_TO_CONNECT[lang], lang);
+    assert.equal((messages.opt_queued_connect?.message ?? '').split('$1').length, 2, `${lang}: the number goes in once`);
+    // the two lines of a browser that is connected are as they were
+    assert.equal(messages.opt_queued_busy?.message, lang === 'zh_CN' ? '有 $1 条排着队，会自动存入。' : '$1 queued; they’ll be saved automatically.');
+    assert.equal(messages.opt_queued?.message, lang === 'zh_CN' ? '有 $1 条排着队，联网并接入后自动存入。' : '$1 queued. They will be saved when you are online and connected.');
+  }
+  const html = read('options.html');
+  // right under the card's title, before any of its three views, and not in the small grey size
+  assert.match(html, /<section class="card" id="connection"[^>]*>\s*<h2 data-i18n="opt_connect"><\/h2>\s*<p id="waiting-line" role="status" hidden><\/p>\s*<div id="view-connected"/);
+  // the small line at the bottom of the view that connects is gone: in that state the sentence above says it
+  assert.ok(!html.includes('connect-queued-line') && !read('options.ts').includes('connect-queued-line'));
+  // the small line of a browser that is connected stays where it was
+  assert.match(html, /<p id="queued-line" class="hint" hidden><\/p>/);
+});

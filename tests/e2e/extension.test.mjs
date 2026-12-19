@@ -788,18 +788,48 @@ test('E1 refused: it says so, and another code can be asked for', T, async () =>
   await until('another code', async () => ((await code()) !== refused && /^[A-Z0-9]{3,4}-[A-Z0-9]{3,4}$/.test(await code())) || null);
 });
 
-test('E3 not connected: the save waits, the sentence says so, and it is saved once the browser is allowed', T, async () => {
+/* extension#39: what the options page says when this browser is not connected and a save waits. The words are the
+   user-experience review's (the ticket), as they must come out on the page with one save waiting. */
+const WAITS_TO_CONNECT = {
+  zh: '有 $1 条还没存入，排着队。接入后自动存入，不用再点。'.replace('$1', '1'),
+  en: '$1 queued, not saved yet. Once you connect, they’ll be saved automatically. No need to press again.'.replace('$1', '1'),
+};
+
+test('E3 not connected: the save waits, the sentence says so, the options page says it first thing, and it is saved once the browser is allowed', T, async () => {
   const page = await open(`${site.url}/unconnected`);
   const pageUrl = `${site.url}/unconnected`;
+  /* before the press nothing waits, and the options page says nothing about waiting */
+  assert.equal(await options.locator('#waiting-line').isVisible(), false);
   await press(page);
   await expectToast(page, await word('not_connected'));
   assert.equal((await stored('queue')).length, 1);
   assert.equal((await itemsWith((i) => i.url === pageUrl)).length, 0);
 
   await options.bringToFront();
+  /* extension#39: the press opened this page, and the first thing in the card is that the save waits: under the
+     card's title, above everything else in it, in the size and colour of the body, without scrolling */
+  const waiting = options.locator('#waiting-line');
+  await until('the sentence about the save that waits', async () => (await waiting.textContent()) === WAITS_TO_CONNECT[lang]);
+  assert.equal(await word('opt_queued_connect', '1'), WAITS_TO_CONNECT[lang]);
+  assert.ok(await waiting.isVisible());
+  const box = (selector) => options.locator(selector).boundingBox();
+  const [title, line, name] = [await box('#connection h2'), await box('#waiting-line'), await box('#view-connect label')];
+  assert.ok(title.y + title.height <= line.y && line.y + line.height <= name.y, 'under the title of the card, above the rest of it');
+  const [innerHeight, scrollY] = await options.evaluate(() => [window.innerHeight, window.scrollY]);
+  assert.ok(scrollY === 0 && line.y + line.height <= innerHeight, `it is on the screen without scrolling (${Math.round(line.y + line.height)} of ${innerHeight})`);
+  const look = (selector) => options.locator(selector).evaluate((el) => [getComputedStyle(el).fontSize, getComputedStyle(el).color]);
+  assert.deepEqual(await look('#waiting-line'), await look('body'), 'the size and the colour of the body, not of a small grey line');
+  assert.notDeepEqual(await look('#waiting-line'), await look('#connect-server-line'));
+  /* the small grey line at the bottom of this view is gone; the one of a connected browser is not shown here */
+  assert.equal(await options.locator('#connect-queued-line').count(), 0);
+  assert.equal(await options.locator('#queued-line').isVisible(), false);
+
   assert.equal((await backend.approve(await code())).status, 200);
   await until('the connected view', async () => (await view()) === 'connected');
   await until('the waiting save to arrive', async () => (await itemsWith((i) => i.url === pageUrl)).length === 1);
   await until('the queue to empty', async () => ((await stored('queue')) ?? []).length === 0);
+  /* connected, and nothing waits: the sentence is gone */
+  await until('the sentence to go', async () => !(await waiting.isVisible()));
+  assert.equal(await waiting.textContent(), '');
   await page.close();
 });
