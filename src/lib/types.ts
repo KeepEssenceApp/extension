@@ -77,4 +77,10 @@ export interface PendingSave {
   request: SaveRequest;
   image?: PreparedImage;
   at: number;
+  /** Set once the core answered 409 to the save itself: it is still working on this very key (extension#14).
+      `times`: how many times in a row it said so. `until`: the save is not sent again before this time. */
+  busy?: { times: number; until: number };
+  /** Set while it waits because something answered the last time it was sent and could not take it just now (5xx,
+      429, 409, or an answer that is not the core's): it does not wait for the network, nor to be connected. */
+  reached?: true;
 }

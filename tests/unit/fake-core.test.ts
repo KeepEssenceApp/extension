@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
-import { createFakeCore, MANAGE_CREDENTIAL, NO_ROOM } from '../../dev/fake-core.mjs';
+import { createFakeCore, IN_PROGRESS, MANAGE_CREDENTIAL, NO_ROOM } from '../../dev/fake-core.mjs';
 
 const contract = parse(readFileSync(new URL('../../contract/openapi.yaml', import.meta.url), 'utf8'));
 const core = createFakeCore();
@@ -144,4 +144,32 @@ test('a link saved without a title is listed under the host name of its address;
   assert.deepEqual(await title(bare.data.item_id), ['made-up-host.example', 'made-up-host.example']);
   assert.deepEqual(await title(titled.data.item_id), ['A made-up title', 'A made-up title']);
   assert.deepEqual(await title(text.data.item_id), ['', ''], 'only a link: other kinds are left as they were');
+});
+
+/* extension#13, extension#14: the two switches the browser cases use to make a core that cannot take a save now. */
+test('for the tests: what stands in front of the core can answer instead of it, and the core can still be working on a key; neither writes anything', async () => {
+  const before = await items();
+  const save = (key: string, lang = 'en') => call('POST', '/v1/items', { kind: 'link', url: 'https://example.org/a-made-up-page-for-the-switches' }, { 'Idempotency-Key': key, 'Accept-Language': lang });
+
+  core.state.inFront = { status: 502, body: '<html><body><h1>502 Bad Gateway</h1></body></html>' };
+  const gateway = await fetch(`${url}/v1/items`, { method: 'POST', headers: { Authorization: `Bearer ${MANAGE_CREDENTIAL}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'made-up-key-0101' }, body: '{"kind":"link","url":"https://example.org/x"}' });
+  assert.equal(gateway.status, 502);
+  assert.match(gateway.headers.get('content-type') ?? '', /^text\/html/);
+  assert.equal(await gateway.text(), '<html><body><h1>502 Bad Gateway</h1></body></html>', 'a page, with no error.code in it');
+  assert.equal((await fetch(`${url}/v1/meta`)).status, 502, 'everything under /v1/ is behind it');
+  core.state.inFront = null;
+
+  core.state.stillWorking = true;
+  for (const [lang, sentence] of [['en', IN_PROGRESS.en], ['zh-CN', IN_PROGRESS.zh]] as const) {
+    const busy = await save('made-up-key-0102', lang);
+    assert.equal(busy.status, 409);
+    assert.deepEqual(busy.data, { error: { code: 'conflict', message: sentence } });
+  }
+  core.state.stillWorking = false;
+  assert.equal(await items(), before, 'no item');
+
+  /* neither answer is kept under the Idempotency-Key: the same keys save afterwards, once each */
+  assert.equal((await save('made-up-key-0102')).status, 201);
+  assert.equal((await save('made-up-key-0102')).status, 201, 'the same key returns the first response');
+  assert.equal(await items(), before + 1);
 });

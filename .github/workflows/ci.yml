@@ -54,9 +54,10 @@ jobs:
 
   # The browser cases (tests/e2e/), against the fake core, in the Chromium that Playwright ships.
   # The cases of one file build on each other (the browser is connected by the first and stays so),
-  # so the files run whole. Two of the cases make the browser raise a system notification
-  # ("E3 where a page cannot be scripted ..." and "packaged build: the browser's own page is not
-  # saved ..."): they are not run on a person's desk, so this runner is where they run.
+  # so the files run whole. Three of the cases make the browser raise a system notification
+  # ("E3 where a page cannot be scripted ...", "E3 the core still works on the same key at the
+  # sixth 409 in a row ..." and "packaged build: the browser's own page is not saved ..."): they
+  # are not run on a person's desk, so this runner is where they run.
   # The one case that needs the deployed core ("online: ...") skips itself: KE_ONLINE is not set
   # here, and no credential of any account is given to this workflow.
   browser:
@@ -77,12 +78,14 @@ jobs:
         run: |
           set -o pipefail
           npm run test:e2e 2>&1 | tee e2e.log
-      # The run must really have held the two notification cases, and they must have passed:
+      # The run must really have held the three notification cases, and they must have passed:
       # a case that is left out is not listed at all, so "nothing red" would not show it.
-      - name: the two notification cases ran and passed
+      # (A name is looked for as far as it has no "#": the TAP reporter writes that sign as "\#".)
+      - name: the three notification cases ran and passed
         run: |
           for name in \
             'E3 where a page cannot be scripted: a badge on the button and a system notification' \
+            'E3 the core still works on the same key at the sixth 409 in a row: the save is given up, not dropped quietly; a badge on the button and a system notification say that it was not saved' \
             "packaged build: the browser's own page is not saved; a badge says so"
           do
             if grep -E "^[[:space:]]*(ok [0-9]+ - |✔ )" e2e.log | grep -v -E '# (SKIP|TODO)' | grep -F -q -- "$name"; then

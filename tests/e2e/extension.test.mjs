@@ -488,6 +488,214 @@ test('E3 offline: the sentence says queued, not saved; it is sent when the brows
   await page.close();
 });
 
+/* extension#13, extension#14. KeepEssence was reached and could not take the save just now: the press says the
+   sentence for that (`queued_busy`: not the one about being back online, the browser is online), and the options page
+   says that what waits is saved by itself (`opt_queued_busy`: not "once you are online and connected"). The words
+   themselves are held word for word in tests/unit/words.test.ts. */
+const WAITING = () => word('queued_busy');
+const waitingLine = () => options.locator('#queued-line');
+const waitsByItself = (n) => until(`the options page to say ${n} queued, saved by itself`, async () => (await waitingLine().textContent()) === (await word('opt_queued_busy', String(n))));
+const nothingWaits = () => until('the options page to say nothing about a queue', () => waitingLine().isHidden());
+const clearNotifications = () => inWorker(() => new Promise((ok) => chrome.notifications.getAll((all) => Promise.all(Object.keys(all).map((n) => chrome.notifications.clear(n))).then(ok))));
+/* What a page says is one element, which a later sentence replaces, and the sentence of a queued save stays for six
+   seconds. So "nothing else was said" cannot be told by counting that element while the press's own sentence is
+   still there: every sentence is collected until the page says nothing more. */
+async function saidUntilSilent(page) {
+  const seen = new Set();
+  await until(
+    'the page to say nothing more',
+    async () => {
+      const now = await page.locator('#keepessence-toast .text').allTextContents();
+      for (const text of now) seen.add(text);
+      return now.length === 0;
+    },
+    10000,
+  );
+  return [...seen];
+}
+/* where a queued save that ended is spoken about: not in a page */
+const saidOutsideThePage = async () => ({
+  notifications: Object.keys(await inWorker(() => new Promise((ok) => chrome.notifications.getAll(ok)))).length,
+  badge: await inWorker(() => chrome.action.getBadgeText({})),
+});
+const savesOf = (pageUrl) => backend.fake.state.requests.filter((r) => r.method === 'POST' && r.path === '/v1/items' && r.body?.url === pageUrl);
+const wake = () => inWorker(() => void self.dispatchEvent(new Event('online'))); // the queue is looked at again
+
+test('E3 the core cannot answer just now (a gateway\'s 502 page): the press is queued, not a failure; a page that is not the core\'s does not remove the queued save; it arrives later, once, silently (extension#13)', T, async (t) => {
+  if (!backend.fake) return t.skip('a real core cannot be put behind a failing gateway from here; covered against the fake core');
+  const pageUrl = `${site.url}/behind-a-gateway`;
+  const page = await open(pageUrl);
+  let key;
+  try {
+    /* what a core upgrade looks like from outside: for a few seconds the gateway answers 502 with its own page */
+    backend.fake.state.inFront = { status: 502, body: '<html><body><h1>502 Bad Gateway</h1></body></html>' };
+    await press(page);
+    await expectToast(page, await WAITING());
+    assert.notEqual(await WAITING(), say('queued_offline'), 'not the sentence about being back online');
+    const queue = await stored('queue');
+    assert.equal(queue.length, 1, 'it waits in the queue');
+    assert.equal(queue[0].request.url, pageUrl);
+    key = queue[0].key;
+    await waitsByItself(1);
+    await until('the sentence to leave', async () => (await page.locator('#keepessence-toast').count()) === 0, 10000);
+
+    /* the queue is sent again while the gateway answers something else of its own: a 404 page, with no error.code */
+    backend.fake.state.inFront = { status: 404, body: '<html><body>404 page not found</body></html>' };
+    const sentBefore = savesOf(pageUrl).length;
+    await wake();
+    await until('the queued save to be sent again', () => savesOf(pageUrl).length > sentBefore);
+    await sleep(500);
+    assert.deepEqual(((await stored('queue')) ?? []).map((q) => q.key), [key], 'a 404 that is not the core\'s does not remove it');
+    assert.equal(await page.locator('#keepessence-toast').count(), 0, 'and nothing is said about it');
+    await waitsByItself(1);
+  } finally {
+    backend.fake.state.inFront = null;
+  }
+  assert.equal((await itemsWith((i) => i.url === pageUrl)).length, 0, 'nothing was saved while the gateway answered');
+
+  /* the core is back */
+  await wake();
+  await until('the queued save to arrive', async () => (await itemsWith((i) => i.url === pageUrl)).length === 1);
+  await until('the queue to empty', async () => ((await stored('queue')) ?? []).length === 0);
+  const sent = savesOf(pageUrl);
+  assert.ok(sent.length >= 3, 'pressed, sent again behind the 404, sent again when the core was back');
+  assert.deepEqual([...new Set(sent.map((r) => r.headers['idempotency-key']))], [key], 'always with the Idempotency-Key of the press');
+  await sleep(800);
+  assert.equal((await itemsWith((i) => i.url === pageUrl)).length, 1, 'saved once');
+  assert.equal(await page.locator('#keepessence-toast').count(), 0, 'sent silently');
+  await nothingWaits();
+  await page.close();
+});
+
+test('E3 the core is still working on the same key (409): the save is kept and not reported as failed, it is not sent again before its two minutes, and then it is saved once (extension#14)', T, async (t) => {
+  if (!backend.fake) return t.skip('a real core cannot be made to hold a key from here; covered against the fake core');
+  const pageUrl = `${site.url}/still-working-on-it`;
+  const page = await open(pageUrl);
+  const waiting = await WAITING();
+  let kept;
+  try {
+    backend.fake.state.stillWorking = true;
+    await clearNotifications();
+    await press(page);
+    await expectToast(page, waiting); // the same sentence as for a 5xx or a 429
+    const queue = await stored('queue');
+    assert.equal(queue.length, 1, 'it waits in the queue');
+    kept = queue[0];
+    await waitsByItself(1);
+    assert.equal(kept.request.url, pageUrl);
+    assert.equal(kept.busy.times, 1);
+    const wait = kept.busy.until - Date.now();
+    assert.ok(wait > 100_000 && wait <= 120_000, `it may go again two minutes after the 409: ${wait} ms from now`);
+
+    /* looked at again before that time (here: at once): nothing is sent, the save stays */
+    assert.equal(savesOf(pageUrl).length, 1);
+    await wake();
+    await sleep(1500);
+    assert.equal(savesOf(pageUrl).length, 1, 'not sent again before its time');
+    assert.deepEqual(((await stored('queue')) ?? []).map((q) => [q.key, q.busy.times, q.busy.until]), [[kept.key, 1, kept.busy.until]]);
+  } finally {
+    backend.fake.state.stillWorking = false;
+  }
+
+  /* the two minutes are not waited out here: the stored time is moved to now, which is what their passing does */
+  await until(
+    'the kept save to arrive',
+    async () => {
+      await inWorker(async () => {
+        const { queue = [] } = await chrome.storage.local.get('queue');
+        if (!queue[0]?.busy || queue[0].busy.until <= Date.now()) return;
+        queue[0].busy.until = Date.now();
+        await chrome.storage.local.set({ queue });
+      });
+      await wake();
+      return (await itemsWith((i) => i.url === pageUrl)).length === 1;
+    },
+    30000,
+  );
+  await until('the queue to empty', async () => ((await stored('queue')) ?? []).length === 0);
+  const sent = savesOf(pageUrl);
+  assert.ok(sent.length >= 2, 'the 409, then the one that was saved');
+  assert.deepEqual([...new Set(sent.map((r) => r.headers['idempotency-key']))], [kept.key], 'the same Idempotency-Key');
+  assert.deepEqual(sent.at(-1).body, sent[0].body, 'and the same body');
+  await sleep(800);
+  assert.equal((await itemsWith((i) => i.url === pageUrl)).length, 1, 'saved once');
+  /* never reported as failed, neither in the page nor outside it. The press's own sentence is still on the page at
+     this point (it stays six seconds and the save arrived sooner): until it has left, it is the only one there. */
+  assert.deepEqual((await saidUntilSilent(page)).filter((text) => text !== waiting), [], 'the page said nothing but that the save waits');
+  assert.deepEqual(await saidOutsideThePage(), { notifications: 0, badge: '' }, 'no notification and no mark on the button');
+  assert.equal(await page.locator('#keepessence-toast').count(), 0, 'sent silently, and never reported as failed');
+  await nothingWaits();
+  await page.close();
+});
+
+test('E3 the core still works on the same key at the sixth 409 in a row: the save is given up, not dropped quietly; a badge on the button and a system notification say that it was not saved (extension#14)', T, async (t) => {
+  if (!backend.fake) return t.skip('a real core cannot be made to hold a key from here; covered against the fake core');
+  const pageUrl = `${site.url}/held-too-long`;
+  const page = await open(pageUrl);
+  await clearNotifications();
+  /* the browser does not give back what a notification says, so what is handed to it is noted on the way */
+  await inWorker(() => {
+    if (globalThis.keNoted) return void (globalThis.keNoted.length = 0);
+    const noted = (globalThis.keNoted = []);
+    const create = chrome.notifications.create.bind(chrome.notifications);
+    chrome.notifications.create = (...args) => {
+      noted.push(args.find((a) => a && typeof a === 'object')?.message);
+      return create(...args);
+    };
+  });
+  let kept;
+  try {
+    backend.fake.state.stillWorking = true;
+    await press(page);
+    await expectToast(page, await WAITING());
+    kept = (await stored('queue'))[0];
+    assert.equal(kept.request.url, pageUrl);
+    assert.equal(kept.busy.times, 1);
+    await until('the sentence to leave', async () => (await page.locator('#keepessence-toast').count()) === 0, 10000);
+    assert.equal(Object.keys(await inWorker(() => new Promise((ok) => chrome.notifications.getAll(ok)))).length, 0, 'nothing was said outside the page so far');
+
+    /* the ten minutes are not waited out here: the stored save is put where four more 409s, two minutes apart, leave
+       it (the fifth 409, its two minutes over), which is what their passing does; the counting itself is in
+       tests/unit/queue.test.ts. The next answer is the sixth 409. */
+    await until(
+      'the save to be given up',
+      async () => {
+        await inWorker(async (key) => {
+          const { queue = [] } = await chrome.storage.local.get('queue');
+          const e = queue.find((q) => q.key === key);
+          if (!e || (e.busy?.times === 5 && e.busy.until <= Date.now())) return;
+          e.busy = { times: 5, until: Date.now() };
+          await chrome.storage.local.set({ queue });
+        }, kept.key);
+        await wake();
+        return ((await stored('queue')) ?? []).every((q) => q.key !== kept.key);
+      },
+      30000,
+    );
+    /* said where a page cannot show it: the mark on the button (it leaves after five seconds) and one notification */
+    await until('the badge', async () => (await inWorker(() => chrome.action.getBadgeText({}))) === '!', 4000);
+    const notes = await until('the notification', async () => {
+      const all = await inWorker(() => new Promise((ok) => chrome.notifications.getAll(ok)));
+      return Object.keys(all).length ? all : null;
+    });
+    assert.equal(Object.keys(notes).length, 1, 'one notification');
+    /* it says this extension's own sentence for it, not what came with the 409 (that names the request's key) */
+    const said = await inWorker(() => globalThis.keNoted);
+    assert.deepEqual(said, [await word('gave_up_busy')]);
+    assert.ok(backend.fake.state.requests.length > 0 && !/idempotency/i.test(said.join(' ')), 'the header\'s name is not shown to the user');
+  } finally {
+    backend.fake.state.stillWorking = false;
+  }
+  const sent = savesOf(pageUrl);
+  assert.ok(sent.length >= 2, 'the press, and the one that was the sixth 409');
+  assert.deepEqual([...new Set(sent.map((r) => r.headers['idempotency-key']))], [kept.key], 'always the same Idempotency-Key');
+  assert.equal((await itemsWith((i) => i.url === pageUrl)).length, 0, 'nothing was saved');
+  assert.equal(await page.locator('#keepessence-toast').count(), 0, 'not said in the page: nobody may be looking at it by then');
+  await nothingWaits();
+  await clearNotifications();
+  await page.close();
+});
+
 test('E3 where a page cannot be scripted: a badge on the button and a system notification', T, async () => {
   /* a host the build may not touch, as the web store is for a packaged build */
   const page = await open(`${site.closedUrl}/closed`);

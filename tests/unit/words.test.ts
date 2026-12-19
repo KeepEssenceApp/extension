@@ -95,3 +95,32 @@ test('nothing the English interface shows says "tier" (extension#17)', () => {
   assert.ok(!saysTier(html.replace(/<[^>]*>/g, ' ')), 'options.html text');
   for (const match of html.matchAll(/\b(?:title|placeholder|aria-label|alt)="([^"]*)"/g)) assert.ok(!saysTier(match[1] ?? ''), `options.html attribute: ${match[1]}`);
 });
+
+// extension#13, extension#14: what is said when a save waits because KeepEssence was reached and could not take it just
+// now (5xx, 429, or 409 while it still works on the same key): one sentence in the page for all three, and the options
+// page's line for a queue that does not wait for the network or the connection; and what is said when such a save is
+// given up at the sixth 409 in a row. The words are the user-experience review's, on extension#13: `queued_busy` and
+// `gave_up_busy` from comment 7865129796, `opt_queued_busy` from comment 7864967568 (its "N" is "$1" here, where the
+// number goes).
+const BUSY_WORDS: Record<string, { zh_CN: string; en: string }> = {
+  queued_busy: {
+    zh_CN: '还没存入，排着队。KeepEssence 那边这会儿有点忙，好了就自动存入，不用再点。',
+    en: 'Not saved yet, queued. KeepEssence is busy right now; it’ll be saved automatically as soon as it can. No need to press again.',
+  },
+  gave_up_busy: {
+    zh_CN: '没存入。KeepEssence 那边一直没处理完，请回到那个网页再存一次。',
+    en: 'Not saved. KeepEssence didn’t finish handling it. Please go back to that page and save it again.',
+  },
+  opt_queued_busy: { zh_CN: '有 $1 条排着队，会自动存入。', en: '$1 queued; they’ll be saved automatically.' },
+};
+
+test('the sentences for a save that waits because KeepEssence is busy are in both locale files word for word (extension#13, extension#14)', () => {
+  for (const lang of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
+    for (const [key, words] of Object.entries(BUSY_WORDS)) assert.equal(messages[key]?.message, words[lang], `${lang} ${key}`);
+    // the line for a queue that waits for the network or the connection stays as it was
+    assert.equal(messages.opt_queued?.message, lang === 'zh_CN' ? '有 $1 条排着队，联网并接入后自动存入。' : '$1 queued. They will be saved when you are online and connected.');
+    // none of this extension's own words names the header a save is sent with: that is the core's and the code's word
+    for (const [key, m] of Object.entries(messages)) assert.ok(!/idempotency/i.test(m.message ?? ''), `${lang} ${key}`);
+  }
+});
