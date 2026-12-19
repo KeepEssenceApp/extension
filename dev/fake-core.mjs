@@ -10,7 +10,8 @@
    What it implements: GET /v1/meta; POST /v1/device-codes; GET /v1/device-codes/{code};
    GET …/request, POST …/approve, POST …/deny (manage); GET, DELETE /v1/devices/me;
    POST /v1/items; GET /v1/items, GET /v1/items/{id} (read tier, so a save-only device gets 403);
-   POST /v1/assets, PUT upload_url, POST /v1/assets/{id}/complete, GET /v1/assets/{id} (read). */
+   POST /v1/assets, PUT upload_url, POST /v1/assets/{id}/complete; GET /v1/assets/{id} (read), which answers as the
+   contract says: not the bytes but a download address, good for 5 minutes, and GET on that address gives the bytes. */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -65,7 +66,7 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
     codes: new Map(), //     code → { poll_secret, device_name, client, requested_tier, expires_at, status, grant, taken }
     items: [], //            { id, request, created_at, entry }
     idempotency: new Map(), // credential + key → { status, body }
-    assets: new Map(), //    id → { sha256, bytes, content_type, data, stored, over_quota }
+    assets: new Map(), //    id → { sha256, bytes, content_type, data, stored, over_quota, sig, downloads: signature → good until }
     requests: [], //         every request, for the tests: { method, path, headers, body }
     quotaFull: false,
   };
@@ -88,6 +89,16 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
     if (!tierAtLeast(d, tier)) return fail(req, res, 403, 'forbidden'), null;
     d.last_used_at = new Date().toISOString();
     return d;
+  };
+  const DOWNLOAD_MS = 5 * 60 * 1000;
+  /** As the core does: a link saved without a title is listed under the host name of its address. */
+  const titleOf = (r) => {
+    if (r.title || r.kind !== 'link' || !r.url) return r.title ?? '';
+    try {
+      return new URL(r.url).hostname;
+    } catch {
+      return '';
+    }
   };
   const message = (key, lang) => rules.save_messages[key][lang];
   const result = (status, key, lang, extra = {}) => ({ status, message_key: key, message: message(key, lang), ...extra });
@@ -216,7 +227,7 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
       if (!['image/webp', 'image/png', 'image/jpeg', 'image/gif', 'application/pdf', 'text/plain', 'text/markdown'].includes(body.content_type)) return fail(req, res, 415, 'unsupported_type');
       for (const [id, a] of state.assets) if (a.stored && a.sha256 === body.sha256) return send(res, 200, { asset_id: id, status: 'stored' });
       const id = 'asset_' + randomBytes(6).toString('hex');
-      state.assets.set(id, { sha256: body.sha256, bytes: body.bytes, content_type: body.content_type, data: null, stored: false, over_quota: state.quotaFull, sig: randomBytes(12).toString('hex') });
+      state.assets.set(id, { sha256: body.sha256, bytes: body.bytes, content_type: body.content_type, data: null, stored: false, over_quota: state.quotaFull, sig: randomBytes(12).toString('hex'), downloads: new Map() });
       if (state.quotaFull) return send(res, 200, { asset_id: id, status: 'over_quota' }); // a 200, never an error: nothing is uploaded and nothing can be saved with this id
       return send(res, 200, { asset_id: id, status: 'upload', upload_url: `${base}/upload/${id}?sig=${state.assets.get(id).sig}`, expires_at: new Date(Date.now() + 600000).toISOString() });
     }
@@ -240,18 +251,27 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
     /* ---- reading: only so that a save-only device can be shown to get nothing, and for the tests to look */
     if (req.method === 'GET' && path === '/v1/items') {
       if (!device(req, res, 'read')) return;
-      return send(res, 200, { items: state.items.map((i) => ({ id: i.id, kind: i.request.kind, title: i.request.title ?? '', url: i.request.url ?? null, created_at: i.created_at, stage: 'saved' })), next_cursor: null });
+      return send(res, 200, { items: state.items.map((i) => ({ id: i.id, kind: i.request.kind, title: titleOf(i.request), url: i.request.url ?? null, created_at: i.created_at, stage: 'saved' })), next_cursor: null });
     }
     if ((m = /^\/v1\/items\/([^/]+)$/.exec(path)) && req.method === 'GET') {
       if (!device(req, res, 'read')) return;
       const i = state.items.find((x) => x.id === m[1]);
       if (!i) return fail(req, res, 404, 'not_found');
-      return send(res, 200, { id: i.id, kind: i.request.kind, title: i.request.title ?? '', url: i.request.url ?? null, created_at: i.created_at, stage: 'saved', body: i.request.text ?? null, asset_id: i.request.asset_id ?? null, tags: [] });
+      return send(res, 200, { id: i.id, kind: i.request.kind, title: titleOf(i.request), url: i.request.url ?? null, created_at: i.created_at, stage: 'saved', body: i.request.text ?? null, asset_id: i.request.asset_id ?? null, tags: [] });
     }
     if ((m = /^\/v1\/assets\/([^/]+)$/.exec(path)) && req.method === 'GET') {
       if (!device(req, res, 'read')) return;
       const a = state.assets.get(m[1]);
       if (!a?.stored) return fail(req, res, 404, 'not_found');
+      /* the contract's answer: where to download, never the bytes themselves */
+      const sig = randomBytes(12).toString('hex');
+      a.downloads.set(sig, Date.now() + DOWNLOAD_MS);
+      return send(res, 200, { download_url: `${base}/download/${m[1]}?sig=${sig}`, expires_at: new Date(Date.now() + DOWNLOAD_MS).toISOString(), content_type: a.content_type, bytes: a.bytes });
+    }
+    if ((m = /^\/download\/([^/]+)$/.exec(path)) && req.method === 'GET') {
+      const a = state.assets.get(m[1]);
+      const goodUntil = a?.downloads.get(url.searchParams.get('sig') ?? '');
+      if (!a?.stored || !goodUntil || goodUntil < Date.now()) return fail(req, res, 401, 'unauthorized'); // the signature is the leave: no credential here
       return send(res, 200, a.data, { 'Content-Type': a.content_type });
     }
 

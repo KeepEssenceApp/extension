@@ -243,13 +243,26 @@ test('E2 context menu: the page, the selection, a link, an image', T, async () =
   const image = await until('the image to be saved', async () => (await itemsWith((i) => i.kind === 'image'))[0], 30000);
   await expectToast(page, say('saved'));
   assert.equal(image.url, pageUrl);
+  /* read back as the contract says: the core answers where to download, and the bytes come from that address */
   const asset = await backend.asset(image.asset_id);
   assert.equal(asset.status, 200);
+  for (const key of ['download_url', 'expires_at', 'content_type', 'bytes']) assert.ok(key in asset.info, `GET /v1/assets/{id} answers ${key}`);
+  assert.equal(asset.download, 200);
+  assert.equal(asset.info.content_type, 'image/webp');
+  assert.equal(asset.info.bytes, asset.data.length);
   assert.deepEqual(webpSize(asset.data), { width: 1600, height: 800 });
   assert.ok(asset.data.length <= contract['x-limits'].asset_max_bytes);
+  /* the bytes that come back are the bytes that were stored. The core is asked whether it holds a file with the hash of
+     what was just fetched: it answers "stored" under this item's own asset id. (It took the upload only after hashing
+     the bytes it received itself; a core that gave back other bytes would answer "upload", a new file.) */
+  const sha256 = createHash('sha256').update(asset.data).digest('hex');
+  const held = await backend.call('POST', '/v1/assets', { body: { sha256, bytes: asset.data.length, content_type: 'image/webp' } });
+  assert.equal(held.status, 200);
+  assert.deepEqual({ status: held.data.status, asset_id: held.data.asset_id }, { status: 'stored', asset_id: image.asset_id }, 'the bytes fetched back are the ones stored');
   if (backend.fake) {
     const a = backend.fake.state.assets.get(image.asset_id);
-    assert.equal(a.sha256, createHash('sha256').update(asset.data).digest('hex'));
+    assert.ok(a.data.equals(asset.data), 'byte for byte what the fake holds');
+    assert.equal(a.sha256, sha256);
     assert.equal(a.content_type, 'image/webp');
     const put = backend.fake.state.requests.find((r) => r.method === 'PUT');
     assert.equal(put.headers.authorization, undefined, 'the credential is not sent to the upload address');
@@ -480,11 +493,28 @@ test('E4 no reading interface: a save-only device, no popup, and no code that re
     assert.deepEqual(paths.filter((p) => !allowed.includes(p)), [], file);
     assert.ok(!js.includes('keTest'), 'the test hooks are not in the packaged build');
   }
-  /* the options page shows nothing that was saved */
-  const text = await options.locator('body').innerText();
-  for (const item of await backend.items()) {
-    if (item.title) assert.ok(!text.includes(item.title));
-    if (item.body) assert.ok(!text.includes(item.body));
+  /* the options page shows nothing that was saved. The one thing on it that comes from outside is the address of the
+     core it is connected to, in the lines that state it; a link saved without a title is listed by the core under its
+     host name, which on one machine is that same address. So those lines are taken out first, and nothing that was
+     saved may be in what is left: not a title, not a text, not one line of a text. A page lays text out with its own
+     line breaks and spaces, so both sides are compared with every run of white space as one space. */
+  const plain = (s) => s.replace(/\s+/g, ' ').trim();
+  const shown = await options.evaluate(() => {
+    const address = [...document.querySelectorAll('#server-line, #connect-server-line, #grant-line')].map((el) => el.innerText.trim()).filter(Boolean);
+    return { address, rest: address.reduce((text, line) => text.split(line).join('\n'), document.body.innerText) };
+  });
+  assert.ok(shown.address.length > 0 && shown.address.every((line) => line.includes(new URL(backend.url).host)), 'the lines taken out are the ones that state the address');
+  const rest = plain(shown.rest);
+  const saved = await backend.items();
+  const TEXTS = ['body', 'clip_text']; // where a core keeps the text a client sent
+  assert.ok(saved.some((item) => item.title) && saved.some((item) => TEXTS.some((f) => item[f])), 'something with a title and something with text was saved');
+  for (const item of saved) {
+    if (item.title) assert.ok(!rest.includes(plain(item.title)), 'a saved title is not on the options page');
+    for (const f of TEXTS) {
+      if (!item[f]) continue;
+      assert.ok(!rest.includes(plain(item[f])), 'saved text is not on the options page');
+      for (const line of item[f].split('\n').map(plain)) if (line.length >= 8) assert.ok(!rest.includes(line), 'no line of a saved text is on the options page');
+    }
   }
 });
 

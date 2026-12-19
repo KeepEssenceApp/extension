@@ -40,7 +40,14 @@ export async function startBackend() {
       if (list.status !== 200) throw new Error(`GET /v1/items → ${list.status}`);
       return Promise.all(list.data.items.map(async (i) => (await call('GET', `/v1/items/${i.id}`)).data));
     },
-    asset: (id) => call('GET', `/v1/assets/${id}`),
+    /** A stored file as a reading client gets it: the core says where to download (`info`, the contract's answer), and
+        the bytes (`data`) are fetched from that address, which carries its own leave: no credential is sent to it. */
+    asset: async (id) => {
+      const where = await call('GET', `/v1/assets/${id}`);
+      if (where.status !== 200 || typeof where.data?.download_url !== 'string') return { status: where.status, info: where.data, data: null };
+      const r = await fetch(new URL(where.data.download_url, url));
+      return { status: where.status, info: where.data, download: r.status, data: Buffer.from(await r.arrayBuffer()) };
+    },
     stop: async () => fake?.stop(),
     restart: async () => fake?.start(8794),
     close: async () => fake?.stop(),

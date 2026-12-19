@@ -1,6 +1,8 @@
 /* The fake core (dev/fake-core.mjs) is what the browser cases and a person developing run against, so it has to
    answer as the contract says where this extension depends on it (extension#16): what GET /v1/meta gives, and what
-   a save hears when the storage quota has no room for its picture. Made-up content only. */
+   a save hears when the storage quota has no room for its picture. And where the cases read back what was saved
+   (extension#20): a stored file is answered with a download address, not with its bytes, and a link saved without
+   a title is listed under its host name, as a real core lists it. Made-up content only. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -101,4 +103,45 @@ test('a save is never answered with the two keys of the older quota answer, and 
   assert.equal(await items(), before);
   const source = readFileSync(new URL('../../dev/fake-core.mjs', import.meta.url), 'utf8');
   assert.ok(!/skipped_quota/.test(source), 'the fake has no answer with saved_image_skipped_quota or saved_file_skipped_quota');
+});
+
+test('GET /v1/assets/{id} answers where to download, as the contract says, and that address gives the stored bytes', async () => {
+  const bytes = picture(3);
+  const ticket = await ask(bytes);
+  assert.equal(ticket.data.status, 'upload');
+  assert.equal((await call('GET', `/v1/assets/${ticket.data.asset_id}`)).status, 404, 'nothing to download before the bytes are stored');
+  assert.equal((await fetch(ticket.data.upload_url, { method: 'PUT', headers: { 'Content-Type': 'image/webp' }, body: new Uint8Array(bytes) })).status, 204);
+  assert.equal((await call('POST', `/v1/assets/${ticket.data.asset_id}/complete`)).status, 204);
+
+  const where = await call('GET', `/v1/assets/${ticket.data.asset_id}`);
+  assert.equal(where.status, 200);
+  const schema = contract.paths['/v1/assets/{id}'].get.responses['200'].content['application/json'].schema;
+  assert.deepEqual(Object.keys(where.data).sort(), [...schema.required].sort(), 'exactly the fields the contract requires');
+  assert.deepEqual([where.data.content_type, where.data.bytes], ['image/webp', bytes.length]);
+  const left = Date.parse(where.data.expires_at) - Date.now();
+  assert.ok(left > 4 * 60 * 1000 && left <= 5 * 60 * 1000, 'good for 5 minutes');
+
+  /* the address carries its own leave: no credential is sent to it */
+  const got = await fetch(where.data.download_url);
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get('content-type'), 'image/webp');
+  assert.ok(Buffer.from(await got.arrayBuffer()).equals(bytes), 'byte for byte what was uploaded');
+  const other = new URL(where.data.download_url);
+  other.searchParams.set('sig', 'made-up-signature');
+  assert.equal((await fetch(other)).status, 401, 'another signature opens nothing');
+
+  /* asked again for the same bytes, the fake says it holds them, under the same id */
+  const again = await ask(bytes);
+  assert.deepEqual(again.data, { asset_id: ticket.data.asset_id, status: 'stored' });
+});
+
+test('a link saved without a title is listed under the host name of its address; a title that was given stays', async () => {
+  const bare = await call('POST', '/v1/items', { kind: 'link', url: 'https://made-up-host.example/a/made-up/path' }, { 'Idempotency-Key': 'made-up-key-0004' });
+  const titled = await call('POST', '/v1/items', { kind: 'link', url: 'https://made-up-host.example/another', title: 'A made-up title' }, { 'Idempotency-Key': 'made-up-key-0005' });
+  const text = await call('POST', '/v1/items', { kind: 'text', text: 'A made-up sentence.', url: 'https://made-up-host.example/a/made-up/path' }, { 'Idempotency-Key': 'made-up-key-0006' });
+  assert.deepEqual([bare.status, titled.status, text.status], [201, 201, 201]);
+  const title = async (id: string) => [(await call('GET', `/v1/items/${id}`)).data.title, (await call('GET', '/v1/items')).data.items.find((i: { id: string }) => i.id === id).title];
+  assert.deepEqual(await title(bare.data.item_id), ['made-up-host.example', 'made-up-host.example']);
+  assert.deepEqual(await title(titled.data.item_id), ['A made-up title', 'A made-up title']);
+  assert.deepEqual(await title(text.data.item_id), ['', ''], 'only a link: other kinds are left as they were');
 });
