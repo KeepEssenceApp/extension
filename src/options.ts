@@ -43,6 +43,11 @@ function codeState(text: string, opts: { off?: boolean; again?: boolean; danger?
   $<HTMLButtonElement>('approve').disabled = !!opts.off || !current;
 }
 
+/** Why a request did not do it, for the line that says so: the core's own sentence; else the status; and "could not
+    be reached" when nothing came back, or when a 2xx came back that is not the core's answer (extension#29: the
+    number of such a status would say that all went well). */
+const why = (r: { status: number; message: string }): string => r.message || (r.status >= 300 ? String(r.status) : t('opt_unreachable'));
+
 async function startConnecting(): Promise<void> {
   const mine = ++attempt;
   const server = await serverAddress();
@@ -55,7 +60,7 @@ async function startConnecting(): Promise<void> {
   const made = await api.createDeviceCode(conn, name.slice(0, 60));
   if (mine !== attempt) return;
   if (!made.ok) {
-    codeState(t('opt_code_failed', made.message || (made.status ? String(made.status) : t('opt_unreachable'))), { again: true, danger: true });
+    codeState(t('opt_code_failed', why(made)), { again: true, danger: true });
     return;
   }
   current = made.data;
@@ -80,7 +85,9 @@ async function poll(mine: number, conn: api.Conn, dc: DeviceCode): Promise<void>
       return;
     }
     if (r.ok && r.data.status === 'denied') return ended(mine, 'opt_code_denied');
-    if (!r.ok && r.status !== 0 && r.status < 500 && r.status !== 429) return ended(mine, 'opt_code_expired'); // 410: used or expired
+    /* 410: used or expired. A 2xx that is not the core's answer (extension#29) ends nothing: it is asked again, as
+       when nothing came back, until the code's own time is over. */
+    if (!r.ok && r.status >= 300 && r.status < 500 && r.status !== 429) return ended(mine, 'opt_code_expired');
     await wait(POLL_MS);
   }
 }
@@ -127,7 +134,7 @@ $('disconnect').addEventListener('click', async () => {
     await remove('credential', 'device'); // revoked (or it already was): the core no longer knows this browser
     return;
   }
-  show($('disconnect-error'), t('opt_disconnect_failed', r.message || (r.status ? String(r.status) : t('opt_unreachable'))));
+  show($('disconnect-error'), t('opt_disconnect_failed', why(r)));
 });
 
 /* ---------------------------------------------------------------- the address */

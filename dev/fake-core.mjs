@@ -46,6 +46,10 @@ export const NO_ROOM = {
    Nothing may depend on these words: a client tells this answer by its status alone, and never shows the sentence. */
 export const IN_PROGRESS = { zh: '同一个 Idempotency-Key 的请求还在处理中。', en: 'A request with the same Idempotency-Key is still in progress.' };
 
+/* What `complete` hears when no bytes ever came to the upload address (code `conflict`, 409): the sentence a core
+   says there, which a client shows after its own "Not saved: " (extension#29). */
+export const NOT_ARRIVED = { zh: '还没有收到上传的文件。', en: 'The uploaded bytes have not arrived.' };
+
 /** Width and height of a WebP, for the three ways the header can be written. null: not a WebP. */
 export function webpSize(b) {
   if (b.length < 30 || b.toString('latin1', 0, 4) !== 'RIFF' || b.toString('latin1', 8, 12) !== 'WEBP') return null;
@@ -73,12 +77,15 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
     assets: new Map(), //    id → { sha256, bytes, content_type, data, stored, over_quota, sig, downloads: signature → good until }
     requests: [], //         every request, for the tests: { method, path, headers, body }
     quotaFull: false,
-    /* For the tests of what a save does when the core cannot take it now (extension#13, extension#14):
-       `inFront`: { status, body, type }. Every request under /v1/ is answered with that, as by what stands in
-       front of a core (a gateway's page while the core restarts): not the core's answer, no `error.code`.
+    /* For the tests of what a save does when the core cannot take it now (extension#13, extension#14), or when
+       something else answers in its place (extension#29):
+       `inFront`: { status, body, type, headers, where }. Every request under /v1/ is answered with that, as by what
+       stands in front of a core (a gateway's page while the core restarts, a page answered with a 200): not the
+       core's answer, no `error.code`. `where(method, path)`, when given, says which requests are answered so
+       instead of "every one under /v1/" (the PUT to the upload address is not under /v1/).
        `stillWorking`: a save is answered 409 `conflict`, as a core does while it still holds the same
        Idempotency-Key; nothing is written and nothing is kept under the key. */
-    /** @type {{ status: number, body?: string, type?: string } | null} */
+    /** @type {{ status: number, body?: string, type?: string, headers?: Record<string, string>, where?: (method: string, path: string) => boolean } | null} */
     inFront: null,
     stillWorking: false,
   };
@@ -143,7 +150,9 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
     state.requests.push({ method: req.method, path, headers: req.headers, body, bytes: raw.length });
     const lang = langOf(req);
     let m;
-    if (state.inFront && path.startsWith('/v1/')) return send(res, state.inFront.status, state.inFront.body ?? '', { 'Content-Type': state.inFront.type ?? 'text/html; charset=utf-8' });
+    if (state.inFront && (state.inFront.where ? state.inFront.where(req.method, path) : path.startsWith('/v1/'))) {
+      return send(res, state.inFront.status, state.inFront.body ?? '', { 'Content-Type': state.inFront.type ?? 'text/html; charset=utf-8', ...state.inFront.headers });
+    }
 
     if (req.method === 'GET' && path === '/v1/meta') return send(res, 200, { contract_version: contract.info.version, limits, shared_rules: rules });
 
@@ -256,7 +265,8 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
       if (!device(req, res, 'save')) return;
       const a = state.assets.get(m[1]);
       if (!a) return fail(req, res, 404, 'not_found');
-      if (!a.data || a.data.length !== a.bytes || createHash('sha256').update(a.data).digest('hex') !== a.sha256) return fail(req, res, 409, 'conflict');
+      if (!a.data) return send(res, 409, { error: { code: 'conflict', message: NOT_ARRIVED[lang] } }); // nothing was ever PUT
+      if (a.data.length !== a.bytes || createHash('sha256').update(a.data).digest('hex') !== a.sha256) return fail(req, res, 409, 'conflict');
       if (a.content_type === 'image/webp' && !webpSize(a.data)) return fail(req, res, 415, 'unsupported_type'); // the file header is checked
       a.stored = true;
       return send(res, 204);

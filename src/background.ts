@@ -210,11 +210,14 @@ async function notConnected(tabId: number | undefined, entry: PendingSave, serve
   await chrome.runtime.openOptionsPage(); // the user just pressed: this is where connecting happens
 }
 
-/** A save that could not go out now: it waits in the queue and the sentence says so; it is sent again by itself. */
-async function waits(entry: PendingSave, tabId: number | undefined, server: string, said?: Said): Promise<void> {
+/** A save that could not go out now: it waits in the queue and the sentence says so; it is sent again by itself.
+    `notCore`: a 2xx came back that is not the core's answer (extension#29). */
+async function waits(entry: PendingSave, tabId: number | undefined, server: string, said?: Said, notCore = false): Promise<void> {
   if (!(await keep(entry))) return fail(tabId, 'why_queue_full', server);
-  /* something answered and could not take it: the browser is online, so the sentence about being back online is not said */
-  if (entry.reached) await say(tabId, 'queued', said?.waiting ? `${t('queued_busy')} ${said.waiting}` : t('queued_busy'));
+  /* something answered and could not take it: the browser is online, so the sentence about being back online is not
+     said. Which of this extension's own two it is: the core is busy, or it was not the core that answered. */
+  const own = notCore ? 'queued_not_core' : entry.reached ? 'queued_busy' : null;
+  if (own) await say(tabId, 'queued', said?.waiting ? `${t(own)} ${said.waiting}` : t(own));
   else await tell(tabId, { type: 'queued' }, server, said);
   retryLater(entry.busy?.until);
 }
@@ -231,8 +234,8 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
   }
   const next = onDirect(entry, sent, Date.now());
   switch (next.then) {
-    case 'queue': // nothing came back; or the core cannot take it just now (5xx, 429, or 409: it still works on this key)
-      return waits(next.entry, tabId, server, said);
+    case 'queue': // nothing came back; or the core cannot take it just now (5xx, 429, or 409: it still works on this key); or a 2xx that is not the core's
+      return waits(next.entry, tabId, server, said, next.notCore);
     case 'unauthorized': // revoked on the devices page: this browser has to be allowed again
       await remove('credential', 'device');
       return notConnected(tabId, entry, server, said);
