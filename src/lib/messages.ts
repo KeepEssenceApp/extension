@@ -55,8 +55,9 @@ export function toneOf(o: Outcome): Tone {
  *   waiting  the same, as it is while it waits in the queue: said after the core's own "queued" sentence, worded as what
  *            will be saved, never as done;
  *   added    something more about a save that happened and stored the picture (an animation that was kept as one frame):
- *            added after the core's sentence, and not to a queued save, a duplicate, a failure or a save whose picture was
- *            not stored (the quota answer).
+ *            added after the core's sentence, and not to a queued save, a duplicate, a failure or a save answered with
+ *            another key than `saved` (an older core said so when the picture had no room in the storage quota; a
+ *            core of today refuses that save, and it arrives here as a failure).
  */
 export interface Said {
   done?: string;

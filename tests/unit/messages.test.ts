@@ -55,6 +55,15 @@ test('a failure says why', () => {
   assert.equal(sentence({ type: 'failed', reason: 'this is not a web page' }, 'en', rules, SAVE_MESSAGES), 'Not saved: this is not a web page');
 });
 
+test('a save the core refuses because the storage has no room says "not saved" and the core\'s reason, never "saved"', () => {
+  // A core of today answers such a save 400 with the reason as its message (the contract, `POST /v1/items`).
+  const refused = { type: 'failed', reason: 'Your storage is full and this image will not fit.' } as const;
+  assert.equal(sentence(refused, 'en', rules, SAVE_MESSAGES), 'Not saved: Your storage is full and this image will not fit.');
+  assert.equal(sentence({ type: 'failed', reason: '空间满了，放不下这张图片。' }, 'zh', rules, SAVE_MESSAGES), '没存入：空间满了，放不下这张图片。');
+  assert.equal(sentenceInstead(refused, 'en', rules, SAVE_MESSAGES, { added: 'Kept as one frame.' }), 'Not saved: Your storage is full and this image will not fit.');
+  assert.equal(toneOf(refused), 'failed');
+});
+
 test('the question comes from the shared rules', () => {
   assert.equal(sentence({ type: 'ask' }, 'en', rules, SAVE_MESSAGES), 'This looks like a password or a credential. Save it anyway?');
   assert.equal(toneOf({ type: 'ask' }), 'ask');
@@ -129,9 +138,14 @@ test('an animation that was kept as one frame says so after the core\'s sentence
   assert.equal(sentenceInstead(quota, 'en', rules, SAVE_MESSAGES, only), 'Saved. The image was not stored: storage quota exceeded.');
 });
 
-/* Over the storage quota the core names what it did not store (QA #87): a picture has `saved_image_skipped_quota`, any other
-   file `saved_file_skipped_quota`. This extension saves pictures, never files, so it meets the second key only as a key it may
-   not know; what it shows is then the core's own sentence. */
+/* Over the storage quota a core used to save the item and name what it did not store (QA #87): a picture had
+   `saved_image_skipped_quota`, any other file `saved_file_skipped_quota`. A core of today refuses that save instead (400, with
+   the reason as its message), and this extension says "Not saved:" and that reason; tests/e2e holds that. The contract keeps
+   the two keys and their sentences for clients released while the core still returned them, and the address of the core can
+   be changed to one a person hosts, which may be older: so the table still has the two sentences and these cases still hold
+   what is shown when one of the keys arrives. This extension saves pictures, never files, so it meets the second key only as
+   a key it may not know; what it shows is then the core's own sentence. When a copy of the contract no longer lists the
+   two keys, the first case below fails: that is the day these cases go. */
 const QUOTA = {
   image: { zh: '已存入。图片没存入：超出存储配额。', en: 'Saved. The image was not stored: storage quota exceeded.' },
   file: { zh: '已存入。文件没存入：超出存储配额。', en: 'Saved. The file was not stored: storage quota exceeded.' },
@@ -139,6 +153,7 @@ const QUOTA = {
 const quotaAnswer = (key: string, message: string) => ({ type: 'answered', result: { status: 'saved', message_key: key, message, image_stored: false } }) as const;
 
 test('over the storage quota a file says the file and an image keeps its sentence, in both languages, from the tables', () => {
+  for (const key of ['saved_image_skipped_quota', 'saved_file_skipped_quota']) assert.ok((rules.save_messages as Record<string, unknown>)[key], `the contract still lists ${key}`);
   for (const lang of ['zh', 'en'] as const) {
     assert.equal(sentence(quotaAnswer('saved_file_skipped_quota', ''), lang, rules, SAVE_MESSAGES), QUOTA.file[lang]);
     assert.equal(sentence(quotaAnswer('saved_image_skipped_quota', ''), lang, rules, SAVE_MESSAGES), QUOTA.image[lang]);

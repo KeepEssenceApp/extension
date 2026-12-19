@@ -33,6 +33,13 @@ const ERRORS = {
   unsupported_type: { zh: '不支持这种文件。', en: 'This file type is not supported.' },
   conflict: { zh: '上传的内容和登记的不一样。', en: 'The upload does not match what was announced.' },
 };
+/* What a save hears when the storage quota had no room for its picture or file. The code is `bad_request`
+   (the contract: that code and no other); the sentence is the reason, shown after the client's own "Not saved: ".
+   Made-up wording, of the same kind as a core's. */
+export const NO_ROOM = {
+  image: { zh: '空间满了，放不下这张图片。', en: 'Your storage is full and this image will not fit.' },
+  file: { zh: '空间满了，放不下这个文件。', en: 'Your storage is full and this file will not fit.' },
+};
 
 /** Width and height of a WebP, for the three ways the header can be written. null: not a WebP. */
 export function webpSize(b) {
@@ -58,7 +65,7 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
     codes: new Map(), //     code → { poll_secret, device_name, client, requested_tier, expires_at, status, grant, taken }
     items: [], //            { id, request, created_at, entry }
     idempotency: new Map(), // credential + key → { status, body }
-    assets: new Map(), //    id → { sha256, bytes, content_type, data, stored }
+    assets: new Map(), //    id → { sha256, bytes, content_type, data, stored, over_quota }
     requests: [], //         every request, for the tests: { method, path, headers, body }
     quotaFull: false,
   };
@@ -186,15 +193,17 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
       let answer;
       const asset = r.asset_id ? state.assets.get(r.asset_id) : null;
       if (r.asset_id && !asset) return fail(req, res, 404, 'not_found');
+      /* As the core does: a picture or a file whose bytes had no room in the storage quota is not saved, whatever
+         else the request carries. 400 `bad_request` with the reason as its message; nothing is written, and the
+         refusal is not kept under the Idempotency-Key, so the same key saves once the bytes are stored. */
+      if (asset?.over_quota) return send(res, 400, { error: { code: 'bad_request', message: NO_ROOM[r.kind === 'image' ? 'image' : 'file'][lang] } });
+      if (asset && !asset.stored) return fail(req, res, 400, 'bad_request'); // the bytes have not arrived
       const twin = r.kind === 'link' ? state.items.find((i) => i.request.kind === 'link' && i.request.url === r.url) : null;
       if (twin) answer = { status: 200, body: result('duplicate', 'duplicate', lang, { item_id: twin.id }) };
       else {
         const item = { id: 'item_' + randomBytes(6).toString('hex'), request: r, created_at: new Date().toISOString(), device_id: d.id };
         state.items.push(item);
-        const stored = !asset || asset.stored;
-        // As the core does: over quota an image has its sentence and any other file (a PDF, a text file) has its own.
-        const skipped = r.kind === 'image' ? 'saved_image_skipped_quota' : 'saved_file_skipped_quota';
-        answer = { status: 201, body: result('saved', stored ? 'saved' : skipped, lang, { item_id: item.id, ...(asset ? { image_stored: stored } : {}) }) };
+        answer = { status: 201, body: result('saved', 'saved', lang, { item_id: item.id, ...(asset ? { image_stored: true } : {}) }) };
       }
       state.idempotency.set(`${d.id} ${key}`, answer);
       return send(res, answer.status, answer.body);
@@ -207,8 +216,8 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
       if (!['image/webp', 'image/png', 'image/jpeg', 'image/gif', 'application/pdf', 'text/plain', 'text/markdown'].includes(body.content_type)) return fail(req, res, 415, 'unsupported_type');
       for (const [id, a] of state.assets) if (a.stored && a.sha256 === body.sha256) return send(res, 200, { asset_id: id, status: 'stored' });
       const id = 'asset_' + randomBytes(6).toString('hex');
-      state.assets.set(id, { sha256: body.sha256, bytes: body.bytes, content_type: body.content_type, data: null, stored: false, sig: randomBytes(12).toString('hex') });
-      if (state.quotaFull) return send(res, 200, { asset_id: id, status: 'over_quota' });
+      state.assets.set(id, { sha256: body.sha256, bytes: body.bytes, content_type: body.content_type, data: null, stored: false, over_quota: state.quotaFull, sig: randomBytes(12).toString('hex') });
+      if (state.quotaFull) return send(res, 200, { asset_id: id, status: 'over_quota' }); // a 200, never an error: nothing is uploaded and nothing can be saved with this id
       return send(res, 200, { asset_id: id, status: 'upload', upload_url: `${base}/upload/${id}?sig=${state.assets.get(id).sig}`, expires_at: new Date(Date.now() + 600000).toISOString() });
     }
     if ((m = /^\/upload\/([^/]+)$/.exec(path)) && req.method === 'PUT') {

@@ -36,6 +36,15 @@ jobs:
           node dev/release-zip.mjs 99.0.0
           unzip -p keepessence-extension.zip manifest.json | grep '"version": "99.0.0"'
           if node dev/release-zip.mjs --check keepessence-extension.zip 99.0.1; then echo "a ZIP of 99.0.0 passed as 99.0.1"; exit 1; fi
+      # The release page of every version says how to install the ZIP (the same plugin's generateNotes step).
+      # Print what it will say, and fail when either language has lost the two things it must say.
+      - name: release page drill
+        run: |
+          node dev/release-zip.mjs --notes | tee notes.md
+          grep -F '「开发者模式」，点「加载已解压的扩展程序」' notes.md
+          grep -F '不会自动更新' notes.md
+          grep -F '“Developer mode” at the top right, click “Load unpacked”' notes.md
+          grep -F 'does not update itself' notes.md
 
   # The browser cases (tests/e2e/), against the fake core, in the Chromium that Playwright ships.
   # The cases of one file build on each other (the browser is connected by the first and stays so),

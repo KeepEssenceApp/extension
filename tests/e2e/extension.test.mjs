@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { webpSize } from '../../dev/fake-core.mjs';
+import { NO_ROOM, webpSize } from '../../dev/fake-core.mjs';
 import { animatedWebp, apng, brokenApng, contract, launch, PARAGRAPH, riff, root, SECRET, sleep, startBackend, startSite, until, vp8x, webpPicture } from './helpers.mjs';
 
 const T = { timeout: 90000 };
@@ -328,15 +328,27 @@ test('E3 an animation whose picture was not stored does not say that a frame was
   assert.equal(unreadable, await word('saved_image_as_link'));
   assert.ok(!unreadable.includes(one));
   if (!backend.fake) return t.skip('a real core cannot be filled from here; the quota is covered against the fake core');
-  /* the core records the item and says the picture was not stored (new colours: the same bytes would be an asset it has already) */
+  /* the storage quota has no room: the core answers the request to upload `over_quota` and the save 400, and nothing is
+     saved. The sentence is "not saved" with the core's reason, and nothing about a frame (new colours: the same bytes
+     would be an asset it has already) */
   site.put('/quota.png', 'image/png', apng(2, [11, 99, 177]));
   site.put('/quota.webp', 'image/webp', animatedWebp(blue, 2));
+  const itemsBefore = (await backend.items()).length;
+  const uploadsBefore = backend.fake.state.requests.filter((r) => r.method === 'PUT').length;
   backend.fake.state.quotaFull = true;
   try {
-    for (const path of ['/quota.png', '/quota.webp']) assert.equal(await savedSentence(`${site.url}${path}`), say('saved_image_skipped_quota'), path);
+    for (const path of ['/quota.png', '/quota.webp']) {
+      const said = await savedSentence(`${site.url}${path}`);
+      assert.equal(said, say('failed').replace('{reason}', NO_ROOM.image[lang]), path);
+      assert.ok(!said.includes(one) && !said.includes(say('saved')), path);
+    }
   } finally {
     backend.fake.state.quotaFull = false;
   }
+  /* the refusal is the end of that save: no item, no bytes sent, and nothing left waiting to be sent again */
+  assert.equal((await backend.items()).length, itemsBefore);
+  assert.equal(backend.fake.state.requests.filter((r) => r.method === 'PUT').length, uploadsBefore);
+  assert.equal(((await stored('queue')) ?? []).filter((q) => q.request.kind === 'image').length, 0);
 });
 
 test('E3 offline: an animation is queued and the sentence says queued, not that a frame was kept; the queue sends it later (QA #87)', T, async (t) => {
