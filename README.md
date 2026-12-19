@@ -21,7 +21,7 @@ Status: open for the internal beta. The version of the package you downloaded is
 - **像密码的内容先问**。选中的文字像密码或凭据时，页面上问一句，两个按钮：存入、不存。不悄悄上传，也不悄悄丢掉。识别规则不在扩展里，是从核心的 `GET /v1/meta` 取来的那一份。
 - **只有「只存入」权限**。扩展看不到任何已存入的内容，没有任何读的界面，不收通知。
 - **界面上不出现凭据**。接入用短码，凭据存在浏览器里，不显示、不能复制。
-- 页面不让扩展动的地方（浏览器自己的页面、扩展商店）：工具栏按钮上出一个标记，再发一条系统通知，说的是同一句话。
+- 页面不让扩展动的地方（浏览器自己的页面、扩展商店）：工具栏按钮上出一个「!」，几秒后消失；系统允许通知的话，还会发一条通知说原因。
 - 中文和英文，跟随浏览器的语言。
 
 ## 装上
@@ -29,20 +29,20 @@ Status: open for the internal beta. The version of the package you downloaded is
 1. 下载 [keepessence-extension.zip](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip)，解压到一个以后不会删的文件夹。
 2. 在浏览器地址栏打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`）。
 3. 打开右上角的「开发者模式」。
-4. 开了「开发者模式」后，上面会多出一排按钮。点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」），选刚才解压出来的那个文件夹。
-5. 浏览器会自己打开扩展的选项页，上面有一个短码。点「打开 KeepEssence」，在打开的页面上核对短码，点「允许」。
-6. 点工具栏上的拼图图标，把「存入到 KeepEssence」固定到工具栏。以后点它一下，就存入当前网页。
+4. 开了「开发者模式」后，上面会多出一排按钮。点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」），选刚才解压出来的那个文件夹。要选的是打开后直接能看到 `manifest.json` 的那个文件夹。浏览器要是说「清单文件缺失或不可读取」，是选错了文件夹：往里或往外换一层再选，不用重新下载。
+5. 浏览器会自己打开扩展的选项页，上面有一个短码。点「打开 KeepEssence」（没登录会先让你登录），在打开的页面上核对短码，点「允许」。
+6. 看工具栏右边有没有 KeepEssence 的按钮。没有，就点拼图图标，在「存入到 KeepEssence」右边点一下图钉。以后点这个按钮一下，就存入当前网页。
 
-这样装的扩展不会自己更新。出新版时：再下载，解压到同一个文件夹（盖掉旧的），回到第 2 步那一页，在扩展的卡片上点一下刷新。
+这样装的扩展不会自己更新。出新版时：再下载，解压到同一个文件夹（盖掉旧的），回到第 2 步那一页，在「存入到 KeepEssence」那张卡片的右下角点圆箭头（鼠标放上去显示「重新加载」）。卡片上的版本号变了就是更新好了，不用重新接入。扩展的选项页开着的话会被关掉，这是正常的。
 
 1. Download [keepessence-extension.zip](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip) and unpack it into a folder you will keep.
 2. Open `chrome://extensions` in the address bar (`edge://extensions` in Edge, `brave://extensions` in Brave).
 3. Switch on “Developer mode” at the top right.
-4. Click “Load unpacked” and choose the folder you just unpacked.
-5. The browser opens the extension’s options page by itself, showing a short code. Press “Open KeepEssence”, check the short code on the page that opens, and press Allow.
-6. Click the puzzle-piece icon in the toolbar and pin “Save to KeepEssence”. From then on, one click saves the page you are on.
+4. Click “Load unpacked” and choose the folder you just unpacked. Pick the folder that shows `manifest.json` as soon as you open it. If the browser says the manifest file is missing or unreadable, you chose the wrong folder: go one level in or one level out and choose again. You do not need to download it again.
+5. The browser opens the extension’s options page by itself, showing a short code. Press “Open KeepEssence” (you are asked to sign in first if you aren’t), check the short code on the page that opens, and press Allow.
+6. Look for the KeepEssence button at the right of the toolbar. If it isn’t there, click the puzzle-piece icon and press the pin next to “Save to KeepEssence”. From then on, one click on that button saves the page you are on.
 
-An extension installed this way does not update itself. For a new version: download it again, unpack it into the same folder (replacing the old files), go back to the page from step 2 and press the reload button on the extension’s card.
+An extension installed this way does not update itself. For a new version: download it again, unpack it into the same folder (replacing the old files), go back to the page from step 2 and click the round arrow at the bottom right of the “Save to KeepEssence” card (hovering over it shows “Reload”). When the version number on the card changes, the update is done; you do not need to connect again. If the extension’s options page was open it is closed, which is expected.
 
 自己构建：
 
@@ -82,7 +82,7 @@ npm run build      # 生成 dist/ 和 keepessence-extension-<版本>.zip
 | `notifications` | 只在页面放不了那句话的时候用 |
 | `https://keepessence.app/*` | 只和你的 KeepEssence 说话。改成自己架设的地址时，再单独请求那一个地址 |
 
-没有内容脚本，不在任何页面里常驻；不读别的标签页；请求不带浏览器的 cookie；不收集任何数据。你不点它的时候，它只做一件事：把排着队的条目送出去。安装时浏览器会列出两项：读写 keepessence.app 上的数据、显示通知。
+没有内容脚本，不在任何页面里常驻；不读别的标签页；请求不带浏览器的 cookie；不收集任何数据。你不点它的时候，它只做一件事：把排着队的条目送出去。它向浏览器要的是上面这几样里用户看得见的两样：读写 keepessence.app 上的数据、显示通知。
 
 ## 开发
 
