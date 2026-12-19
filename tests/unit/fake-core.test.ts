@@ -1,0 +1,104 @@
+/* The fake core (dev/fake-core.mjs) is what the browser cases and a person developing run against, so it has to
+   answer as the contract says where this extension depends on it (extension#16): what GET /v1/meta gives, and what
+   a save hears when the storage quota has no room for its picture. Made-up content only. */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { after, before, test } from 'node:test';
+import { parse } from 'yaml';
+import { createFakeCore, MANAGE_CREDENTIAL, NO_ROOM } from '../../dev/fake-core.mjs';
+
+const contract = parse(readFileSync(new URL('../../contract/openapi.yaml', import.meta.url), 'utf8'));
+const core = createFakeCore();
+let url = '';
+before(async () => {
+  url = await core.start(0); // a port the system gives: the browser cases use 8794
+});
+after(() => core.stop());
+
+type Answer = { status: number; data: any };
+async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+  const r = await fetch(url + path, {
+    method,
+    headers: { Authorization: `Bearer ${MANAGE_CREDENTIAL}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let data: unknown = text;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    /* not JSON: the text is the answer */
+  }
+  return { status: r.status, data };
+}
+
+/** The smallest thing the fake takes for a WebP: a RIFF header that says VP8X, one pixel by one. */
+function picture(seed: number): Buffer {
+  const b = Buffer.alloc(30);
+  b.write('RIFF', 0, 'latin1');
+  b.writeUInt32LE(22, 4);
+  b.write('WEBP', 8, 'latin1');
+  b.write('VP8X', 12, 'latin1');
+  b.writeUInt32LE(10, 16);
+  b.writeUInt8(seed, 20); // different bytes are a different file
+  return b;
+}
+const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+const ask = (b: Buffer) => call('POST', '/v1/assets', { sha256: sha256(b), bytes: b.length, content_type: 'image/webp' });
+const items = async () => (await call('GET', '/v1/items')).data.items.length as number;
+
+test('GET /v1/meta gives the limits and the shared rules of the contract copy, all of them', async () => {
+  const meta = await call('GET', '/v1/meta');
+  assert.equal(meta.status, 200);
+  assert.deepEqual(meta.data.limits, contract['x-limits']);
+  assert.deepEqual(meta.data.shared_rules, contract['x-shared-rules']);
+  assert.equal(meta.data.contract_version, contract.info.version);
+  // what this copy of the contract holds today: 35 limits and 8 secret-like patterns, one of them for text of any length
+  assert.equal(Object.keys(meta.data.limits).length, 35);
+  const patterns = meta.data.shared_rules.secret_like.patterns as { name: string; any_length?: boolean }[];
+  assert.equal(patterns.length, 8);
+  assert.deepEqual(patterns.filter((p) => p.any_length).map((p) => p.name), ['private_key_block']);
+});
+
+test('over the storage quota: the upload is answered over_quota with 200, the save 400 bad_request with the reason, and nothing is written', async () => {
+  const bytes = picture(1);
+  const before = await items();
+  core.state.quotaFull = true;
+  const ticket = await ask(bytes);
+  assert.equal(ticket.status, 200, 'over_quota is never an error');
+  assert.equal(ticket.data.status, 'over_quota');
+  assert.equal(ticket.data.upload_url, undefined, 'there is nowhere to upload to');
+  for (const [lang, sentence] of [['en', NO_ROOM.image.en], ['zh-CN', NO_ROOM.image.zh]] as const) {
+    const save = await call('POST', '/v1/items', { kind: 'image', asset_id: ticket.data.asset_id, url: 'https://example.org/a-made-up-page' }, { 'Idempotency-Key': 'made-up-key-0001', 'Accept-Language': lang });
+    assert.equal(save.status, 400);
+    assert.deepEqual(save.data, { error: { code: 'bad_request', message: sentence } });
+  }
+  const file = await call('POST', '/v1/items', { kind: 'file', asset_id: ticket.data.asset_id }, { 'Idempotency-Key': 'made-up-key-0002', 'Accept-Language': 'en' });
+  assert.deepEqual([file.status, file.data.error.code, file.data.error.message], [400, 'bad_request', NO_ROOM.file.en]);
+  assert.equal(await items(), before, 'no item');
+  core.state.quotaFull = false;
+
+  /* the refusal is not kept under the Idempotency-Key: once there is room the same key saves */
+  const again = await ask(bytes);
+  assert.equal(again.data.status, 'upload');
+  const put = await fetch(again.data.upload_url, { method: 'PUT', headers: { 'Content-Type': 'image/webp' }, body: new Uint8Array(bytes) });
+  assert.equal(put.status, 204);
+  assert.equal((await call('POST', `/v1/assets/${again.data.asset_id}/complete`)).status, 204);
+  const saved = await call('POST', '/v1/items', { kind: 'image', asset_id: again.data.asset_id, url: 'https://example.org/a-made-up-page' }, { 'Idempotency-Key': 'made-up-key-0001' });
+  assert.equal(saved.status, 201);
+  assert.deepEqual([saved.data.status, saved.data.message_key, saved.data.image_stored], ['saved', 'saved', true]);
+  assert.equal(await items(), before + 1);
+});
+
+test('a save is never answered with the two keys of the older quota answer, and a file whose bytes have not arrived is not saved', async () => {
+  const bytes = picture(2);
+  const before = await items();
+  const ticket = await ask(bytes);
+  assert.equal(ticket.data.status, 'upload');
+  const early = await call('POST', '/v1/items', { kind: 'image', asset_id: ticket.data.asset_id }, { 'Idempotency-Key': 'made-up-key-0003' });
+  assert.deepEqual([early.status, early.data.error.code], [400, 'bad_request']);
+  assert.equal(await items(), before);
+  const source = readFileSync(new URL('../../dev/fake-core.mjs', import.meta.url), 'utf8');
+  assert.ok(!/skipped_quota/.test(source), 'the fake has no answer with saved_image_skipped_quota or saved_file_skipped_quota');
+});

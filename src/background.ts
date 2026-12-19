@@ -130,7 +130,8 @@ async function send(conn: api.Conn, entry: PendingSave): Promise<Sent> {
       const done = await api.completeUpload(conn, ticket.data.asset_id);
       if (!done.ok) return problem(done);
     }
-    /* `stored`: the same bytes are already there. `over_quota`: nothing is uploaded and the core's sentence says so. */
+    /* `stored`: the same bytes are already there. `over_quota`: nothing is uploaded, and the save below is refused
+       (400): the core's sentence, shown after "Not saved:", says that the storage has no room. */
     request = { ...request, asset_id: ticket.data.asset_id };
   }
   const r = await api.saveItem(conn, request, entry.key);

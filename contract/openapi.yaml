@@ -9,17 +9,35 @@ info:
     - Every path is under `/v1` except the authorization server (`/oauth/*`, `/.well-known/*`),
       the assistant endpoint (`/mcp`) and the public calendar image (`/c/*`).
     - Lists use a cursor: pass `cursor` from the previous page; `limit` defaults to 20, maximum 100.
-    - No call waits for a model.
+    - No call waits for a model, except a question of a conversation about an item
+      (`sendItemThreadQuestion`, and `updateItemThreadTurn` with `retry`): there the user has asked
+      and waits for the answer.
     - Saving and submitting require an `Idempotency-Key` header. The same key within 7 days
       returns the first response.
     - Errors are `{ "error": { "code", "message" } }`. `code` is one of `x-error-codes`.
       `message` is written for the user in the language of `Accept-Language` (zh or en).
+    - Any operation answers 400 `bad_request` to a request it cannot read: a parameter or a body
+      that does not fit this contract (one that is required is left out, a value is of the wrong
+      kind or outside what is allowed, the body is not in the format the operation takes), or
+      percent-encoding in the path that cannot be decoded. Three such refusals have a code of
+      their own: a missing `Idempotency-Key` is `idempotency_key_required`; a body of
+      `submitResult` that breaks its field rules is `invalid_result` (`submit_result`, below); a
+      file announced to `requestUpload` with more bytes than one file may have, or of a type that
+      is not taken, is 413 `too_large` or 415 `unsupported_type`. The assistant endpoint is
+      outside this rule: it reads its body itself, as JSON-RPC. An operation that asks for a
+      device or an assistant credential checks it first: without a valid one the answer is 401,
+      and with a device credential whose tier does not allow the operation it is 403.
     - Operations marked `x-mcp-tool` are also offered as tools on the assistant endpoint, with
       the same input and output.
     - `x-tier` is the client permission an operation needs: `save`, `read` or `manage`.
       `x-step` is the assistant step it needs: a step name, several separated by `|` (any one
       is enough), `kind` or `for` (the step named by that field of the request or of the claim),
       or `any`. An assistant calling outside its steps gets 403.
+    - An assistant sends an access credential from the authorization server, which its own side
+      receives, keeps and renews. As a fallback, an assistant the user runs themselves that can
+      only be given a fixed request header sends a connect credential
+      (`createConnectCredential`). Both are bearer values and both are bound to one assistant
+      of one user, with that assistant's steps.
     - On the assistant endpoint the tool list holds only the tools the assistant's steps allow.
       A tool takes the operation's path and query parameters by name and the body fields at the
       top level; the `Idempotency-Key` header becomes the argument `idempotency_key`.
@@ -60,6 +78,7 @@ x-limits:
   claim_minutes: 30
   claim_max_items: 10
   device_code_minutes: 10
+  device_code_shortcut_save_minutes: 60
   login_code_minutes: 10
   login_code_max_attempts: 5
   device_idle_days: 90
@@ -69,23 +88,36 @@ x-limits:
   triage_per_user_per_day: 200
   triage_default_after_minutes: 10
   page_fetch_timeout_seconds: 8
+  video_max_minutes: 15
+  video_wait_minutes: 60
   queue_idle_days: 7
   analysis_summary_max_chars: 160
   analysis_key_fact_max_chars: 200
   analysis_point_max_chars: 300
   analysis_points_max: 3
   digest_hour: 21
-  notify_wait_seconds: 120
+  notify_wait_seconds: 30
   notify_max_wait_seconds: 600
   text_max_chars: 200000
+  clip_text_max_chars: 200000
+  attach_window_minutes: 10
+  item_attachments_max: 9
   feedback_per_user_per_day: 20
+  # Questions about items one account may ask a day. The operator may set another number while the
+  # server runs; 0 turns the conversation off (`can_chat` is false, a question is answered 409).
+  ask_per_user_per_day: 50
+  ask_question_max_chars: 2000
+  thread_history_max_turns: 10
+  connect_credentials_per_user_per_day: 10
 
 # One copy of the rules every client shares (served by GET /v1/meta).
 x-shared-rules:
   secret_like:
     description: >
       Content that looks like a password or a credential. A client must ask the user before
-      saving it, and must not silently drop it. A match on any pattern counts. Only text of at
+      saving it, and must not silently drop it. An entry point that has no way to ask (a shortcut
+      started by a button, with no screen of its own) does not save it, and says so in the same
+      run. A match on any pattern counts. Only text of at
       most `max_length_checked` characters after trimming is checked; longer text never counts,
       except for a pattern marked `any_length`, which is checked on text of any length.
       `regex` is written without inline flags so every language can compile it; `flags: i`
@@ -106,13 +138,43 @@ x-shared-rules:
       - name: single_dense_string
         description: One line, no spaces, 12 to 64 characters, with a lower-case letter, an upper-case letter, a digit and a symbol, and not a URL.
         regex: "^(?!https?://)(?=\\S*[a-z])(?=\\S*[A-Z])(?=\\S*\\d)(?=\\S*[^A-Za-z0-9])\\S{12,64}$"
+      - name: short_digits_only
+        description: Nothing but 4 to 6 digits, with at most one space or hyphen between them (482913, 482 913, 482-913). Seven digits and more do not count. Known and accepted, an ordinary number of that length counts too (2026, 10086, 3000).
+        regex: "^(?=(?:[ -]?[0-9]){4,6}$)[0-9]+[ -]?[0-9]+$"
+      - name: labelled_secret_zh
+        description: "A Chinese label (密码, 口令, 验证码), a word that gives a value (是, 为, a colon of either width, =) and four or more visible ASCII characters. Known and accepted, a sentence that only talks about one counts too (如何设置密码: https://example.org/help)."
+        regex: "(?:密码|口令|验证码)\\s*(?:是|为|：|:|=)\\s*[\\x21-\\x7e]{4,}"
+      - name: verification_code_zh
+        description: 验证码 followed by four digits or more, as a text message writes it. The pattern reads the first 4 to 8 and does not look at what follows, so a longer number counts too.
+        regex: "验证码\\s*[0-9]{4,8}"
+  clip_key:
+    description: >
+      The fingerprint a client sends in place of a copied text (`SaveRequest.clip_key`): SHA-256 of
+      the UTF-8 bytes of the very string the client would send as `clip_text`, written as 64
+      lower-case hexadecimal characters. The string hashed and the string sent are the same, to
+      the character. Neither side trims it or changes it in any way before hashing: the core
+      computes the fingerprint again over the string it receives, as received. A client that
+      trims what it read from the clipboard hashes the trimmed string and sends the trimmed
+      string. The core's tests and the clients' tests read the samples below. Each sample line ends
+      with `# gitleaks:allow`: the values are public test vectors, and a secret scanner that reads a
+      copy of this file would otherwise take them for keys.
+    algorithm: sha256
+    input: utf-8
+    output: hex-lower
+    samples:
+      - { text: "明天上午十点开会", clip_key: "330a37c308419c1a156650f8e9ad4d49c78dcd94811105f98aac34a8fd16afea" } # gitleaks:allow
+      - { text: "好的👍", clip_key: "24fa063683105381cbc535c29559f18545a58e4a677d71b3394c26198ffe5e6e" } # gitleaks:allow
+      - { text: "第一行\n第二行", clip_key: "61f8655a9b219b9ce122c6c7cd59ad09feac38240699cfec8d0c9b1e81a748ab" } # gitleaks:allow
+      - { text: "  hello  ", clip_key: "344104d101f749841284439fff5c0bba31d272f7f7606b63bbb36694e71d02fe" } # gitleaks:allow
   save_messages:
     description: >
       The one sentence a saving client shows. The core returns the key and the text. When the
-      storage quota leaves no room for the bytes of an attachment, the item is still saved and the
-      core picks the key by the kind of the item: `saved_image_skipped_quota` for an image,
-      `saved_file_skipped_quota` for any other file (a PDF, a text file). `image_stored` is `false`
-      for both.
+      storage quota leaves no room for the bytes of an attachment, nothing is saved and no key of
+      this list is returned: `POST /v1/items` answers 400 `bad_request`, and the `message` of that
+      answer is the reason. The core no longer returns `saved_image_skipped_quota` and
+      `saved_file_skipped_quota`. The two keys stay in this list, with their sentences unchanged,
+      for clients released while the core still returned them, and are removed once none of those
+      is in use.
     saved: { zh: "已存入。", en: "Saved." }
     duplicate: { zh: "之前存过了，没有重复存。", en: "Already saved. Nothing was added." }
     saved_image_skipped_quota: { zh: "已存入。图片没存入：超出存储配额。", en: "Saved. The image was not stored: storage quota exceeded." }
@@ -127,18 +189,74 @@ x-shared-rules:
     good_to_know: { zh: "知道就行", en: "Good to know" }
     skippable: { zh: "可以略过", en: "Skippable" }
   content_unavailable: { zh: "没取到内容", en: "Content could not be fetched" }
+  video:
+    description: >
+      What an item says about its video, which is read apart from the item's text (`video_state`). The core
+      returns the key; a client shows the text in the user's language. `recognized_text_label` and
+      `recognized_text_note` go with every block of recognized text: it is not the author's, and it may
+      contain mistakes.
+    reading: { zh: "正在读视频里的话，读好了会接着解读。", en: "Reading what is said in the video. The analysis follows when it is done." }
+    no_speech: { zh: "视频里没有识别出话语。", en: "No speech was recognized in the video." }
+    too_long: { zh: "视频太长（超过 {minutes} 分钟），没读。", en: "The video is too long (over {minutes} minutes) and was not read." }
+    unavailable: { zh: "视频里的话没取到。", en: "What is said in the video could not be fetched." }
+    recognized_text_label: { zh: "识别出来的文字", en: "Recognized text" }
+    recognized_text_note: { zh: "从视频的声音识别出来的，可能有错字。", en: "Recognized from the video's sound. It may contain mistakes." }
+  auto_lookup:
+    description: >
+      What goes with `Item.auto_lookup`: the entries an automatic lookup found for a post that says little about
+      itself. They are not the item's content, neither the author's words nor what its video says, and they may
+      be about something else. A client shows them apart from `body` and `recognized_text`, under `label` and
+      with `note`. `point_prefix` is how a point of an analysis that says something from an entry begins; the
+      point also holds the entry's `url`. `assistant_note` is given to an assistant together with the entries.
+    label: { zh: "自动查找，不是视频内容", en: "Found automatically, not from the video" }
+    note: { zh: "根据这条帖子上的文字、作者和话题自动找到的。不是视频里说的，也不是帖子里写的，可能找错。", en: "Found automatically from this post's caption, author and topics. Not what the video says, and not written in the post. It may be wrong." }
+    point_prefix: { zh: "自动查找（不是视频内容）：", en: "Found automatically (not from the video): " }
+    assistant_note:
+      zh: "自动查找，不是视频内容，也不是帖子正文：根据这条帖子上的文字、作者和话题在公开网页上自动找到的，可能找错。解读里凡是出自这里的话，只写在要点里，那条要点以「自动查找（不是视频内容）：」开头，并带上那一项的链接；概述、关键事实和关联提示里不写；不写成视频里说的、帖子里写的或作者说的。"
+      en: "Found automatically. Not from the video and not the post's own text: looked up on the public web from the post's caption, author and topics, and it may be wrong. In an analysis, whatever is taken from here goes only into a point, and that point begins with \"Found automatically (not from the video): \" and holds the link of the entry it comes from. Nothing of it goes into the summary, the key fact or the related hint, and it is never written as what the video, the post or the author says."
   notifications:
-    one_analysis: { zh: "「{title}」的解读好了，可以看判定。", en: "The analysis of “{title}” is ready. You can see the verdict." }
-    one_deep_read: { zh: "「{title}」的精读好了，可以去深挖队列看精读。", en: "The deep read of “{title}” is ready. See it in the deep-dive queue." }
-    many_analysis: { zh: "{n} 条的解读好了，可以去看。", en: "{n} analyses are ready." }
-    many_deep_read: { zh: "{n} 条的精读好了，可以去看。", en: "{n} deep reads are ready." }
-    many_mixed: { zh: "{n} 条处理好了，可以去看。", en: "{n} items are ready." }
+    # The `title_*` sentences: what each one means stands in its first two or three characters (a folded card on Android shows no more of the heading line).
+    title_analysis: { zh: "解读好了", en: "Analysis ready" }
+    title_deep_read: { zh: "精读好了", en: "Deep read ready" }
+    title_unreadable: { zh: "没读出来，存下的还在", en: "Couldn't read it. Still saved." }
+    one_untitled_link: { zh: "你存的网页", en: "A page you saved" }
+    one_untitled_text: { zh: "你存的文字", en: "Text you saved" }
+    one_untitled_image: { zh: "你存的图片", en: "An image you saved" }
+    one_untitled_file: { zh: "你存的文件", en: "A file you saved" }
+    one_untitled_other: { zh: "你存的内容", en: "An item you saved" }
+    many_analysis: { zh: "{n} 条解读好了。", en: "{n} analyses are ready." }
+    many_deep_read: { zh: "{n} 条精读好了。", en: "{n} deep reads are ready." }
+    many_mixed: { zh: "{n} 条解读和精读好了。", en: "{n} analyses and deep reads are ready." }
+    many_unreadable: { zh: "{n} 条没读出来，存下的还在", en: "Couldn't read {n} items. Still saved." }
   push_payload:
     description: >
-      The JSON a device receives in a notification. `body` is the sentence to show. `count` is
-      how many items it covers. `item_id` is set when it covers exactly one item (open that
-      item); otherwise open the today view. `kind` is `analysis`, `deep_read` or `mixed`.
-    fields: [body, count, item_id, kind]
+      The JSON a device receives in a notification. `title` is the heading line of the
+      notification, written by the core: it is there only when the notification is about one
+      item, and is the line that says how it came out (it is ready, or it could not be read);
+      with several items it is absent. When the key is absent the device shows the name of the
+      app there. `body` is the text under it, and it is never empty: whatever the notification
+      is about, `body` alone says enough to be shown without `title` (a device may show only
+      the app's name and `body`). `count` is how many items it covers. `item_id` is
+      set when it covers exactly one item (open that item); otherwise open the today view.
+      `kind` is `analysis`, `deep_read` or `mixed`.
+      One item that is ready: `title` is `title_analysis` or `title_deep_read`, and `body`
+      says which item. When the item has a title of its own (`items.title` is not empty once
+      the blanks at its ends are taken off), `body` is that title and nothing else: no
+      quotation marks, nothing before it, no full stop; a line break or a run of blanks in it
+      is one space. When it has none, `body` names the item by its kind (`items.kind`):
+      `one_untitled_link`, `one_untitled_text`, `one_untitled_image` or `one_untitled_file`,
+      and `one_untitled_other` for any other value; no full stop, nothing added. Several items:
+      no `title`, `body` is `many_analysis`, `many_deep_read` or `many_mixed` with their number.
+      An item's title too long for one push message is cut, by whole characters, and ends in
+      `…`; nothing else is ever cut.
+      An analysis that says the content could not be read (nothing was fetched, or it was not
+      read in three tries) is not counted among the ready ones, and while anything readable is
+      left the notification is about that alone. Only when nothing else is left does the
+      notification say so. One such item looks like one item that is ready: `title` is
+      `title_unreadable`, `body` says which item in the same way (its title and nothing else,
+      or the `one_untitled_*` sentence of its kind), with its `item_id`. Several: no `title`,
+      `body` is `many_unreadable` with their number, no `item_id`. `kind` is `analysis` then.
+    fields: [body, count, item_id, kind, title]
   opening_line:
     description: What a user sends to a chat assistant to start a deep dive. It carries no content; the assistant fetches it.
     zh: "深挖这一条：{first_line}"
@@ -229,6 +347,11 @@ paths:
       tags: [devices]
       operationId: createDeviceCode
       summary: A client asks to be connected and gets a short code to show.
+      description: >
+        The code lasts `x-limits.device_code_minutes`. A code asked for by the `shortcut` client
+        with `requested_tier` `save` lasts `x-limits.device_code_shortcut_save_minutes` instead:
+        a first-time user signs in before approving, and that takes longer. `expires_at` says
+        which one applied.
       security: []
       requestBody:
         required: true
@@ -287,6 +410,10 @@ paths:
       tags: [devices]
       operationId: getDeviceCodeRequest
       summary: Who is asking to connect with this code.
+      description: >
+        Counted together with the other two calls a manage device makes on a code (read the
+        request, approve, deny): at most 30 per account in 10 minutes, then 429 `rate_limited`
+        with `Retry-After`.
       x-tier: manage
       responses:
         "200":
@@ -303,6 +430,7 @@ paths:
                   expires_at: { type: string, format: date-time }
         "404": { $ref: "#/components/responses/Error" }
         "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /v1/device-codes/{code}/approve:
     parameters:
@@ -311,6 +439,10 @@ paths:
       tags: [devices]
       operationId: approveDeviceCode
       summary: Allow the client. The tier may be lowered, never raised above what was requested.
+      description: >
+        Counted together with the other two calls a manage device makes on a code (read the
+        request, approve, deny): at most 30 per account in 10 minutes, then 429 `rate_limited`
+        with `Retry-After`.
       x-tier: manage
       requestBody:
         content:
@@ -328,6 +460,7 @@ paths:
               schema: { $ref: "#/components/schemas/Device" }
         "400": { $ref: "#/components/responses/Error" }
         "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /v1/device-codes/{code}/deny:
     parameters:
@@ -336,10 +469,15 @@ paths:
       tags: [devices]
       operationId: denyDeviceCode
       summary: Refuse the client.
+      description: >
+        Counted together with the other two calls a manage device makes on a code (read the
+        request, approve, deny): at most 30 per account in 10 minutes, then 429 `rate_limited`
+        with `Retry-After`.
       x-tier: manage
       responses:
         "204": { description: Denied }
         "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /v1/devices:
     get:
@@ -465,6 +603,89 @@ paths:
         item still exists is swallowed: the answer says `duplicate` and nothing is added. The same
         holds for a text saved again with the same words (differences in spacing do not count).
         A client that cannot read an image's bytes may save its address as a `link` instead.
+
+        An `image` or a `file` whose `asset_id` was answered `over_quota` (the storage quota has no
+        room for its bytes) is not saved, whatever else the request carries. The answer is 400 with
+        the code `bad_request`, and nothing is written: no item, no tag, no count of a save. The
+        refusal is not kept under the `Idempotency-Key`: the same key sent again is handled as a
+        new save, and goes through once the bytes are stored. The `message` says that the image was
+        not saved because the storage quota has no room for it, or, for any other file (a PDF, a
+        text file), that the file was not; the kind of the item picks which of the two. The code is
+        `bad_request` and no other: clients already released take this code as the end of a save,
+        and would send the save again on another.
+
+        The same answer is given for an `asset_id` whose bytes are stored but have stopped counting
+        towards the quota (see `POST /v1/assets`), when the quota has no room to count them again.
+
+        **A link and a copied text in one run (`clip_key`).** A client that saves the page in front
+        of the user and also holds a copied text does not send the text. It sends the text's
+        fingerprint as `clip_key` (`x-shared-rules.clip_key`), with `kind: link` and no other kind.
+        With any other `kind`, or when it is not 64 lower-case hexadecimal characters, the answer
+        is 400 `bad_request` and nothing is written; the device's `last_save` is `refused`, with
+        the `kind` of the request and `reason` `invalid`.
+        The answer then carries `clip`: `already` when the core has seen this fingerprint and the
+        item it was remembered with is still living (the text is not sent), `wanted` when not (the
+        client sends it with `POST /v1/items/{id}/attachments`, where `{id}` is the `item_id` of
+        this answer). When a fingerprint is remembered is said at that operation. `wanted` does not
+        say that no item holds the words: a text item saved before fingerprints were kept, or the
+        same words with other spacing, is answered `wanted` first, and `already` when the text is
+        then sent. `status`,
+        `item_id`, `message_key` and `message` are those of the link, as without `clip_key`. A text
+        that was not copied anew therefore leaves the device once at most. When the copied text is
+        the only thing of the run it is saved as today, `kind: text` or `kind: link`, without
+        `clip_key`. Neither `clip_key` nor the text is written to a log or into the sentence of an
+        error.
+
+        A `text` whose words are those of the `clip_text` of a living item (differences in spacing
+        do not count) is answered `duplicate`, with the `item_id` of the item that carries it.
+
+        **A second press on the same thing (`attach_to`).** The answer carries `attach_to`, the id
+        of an item, when all of these hold: it is `duplicate`; the run has nothing new to save
+        (`clip` is absent or `already`); the item is a link or a text; it is the item the last final
+        answer to this device named (`Device.last_save.item_id`); and that answer is not older than
+        `attach_window_minutes`, by the core's clock. Every final answer becomes the device's last
+        one, so a press more than ten minutes after the last carries no `attach_to` and the press
+        right after it does. `attach_to` is the core's sign to the client that this press repeats
+        the last one and a picture of the screen may be added; its value is the `item_id` of the
+        same answer. A client that gets it may take a picture of the screen, upload it
+        (`POST /v1/assets`, `PUT`, `complete`) and add it with `POST /v1/items/{id}/attachments`.
+        A client that does not know these fields leaves them out and ignores them; its answers are
+        what they were.
+
+        After a picture was refused by `POST /v1/items/{id}/attachments` (400), `last_save` still
+        names the item, so the next press within the window is answered `duplicate` with
+        `attach_to` again. After a refusal at an upload step (`POST /v1/assets`, `complete`) or at
+        `POST /v1/items`, `last_save` names no item (the core does not know there which item the
+        picture was for): the next press is answered `duplicate` without `attach_to`, and the one
+        right after it carries `attach_to`, as after more than ten minutes. An item that already
+        has `item_attachments_max` pictures is given `attach_to` like any other: the client takes
+        the picture, is answered `full`, and saves it as an item of its own.
+
+        `attachment_ids` saves a link or a text together with pictures already uploaded. Such a
+        save is judged in three steps, in this order:
+
+        1. What is wrong with the request itself is answered first: `attachment_ids` with `image`
+           or `file`, one id twice, or more than `item_attachments_max` ids. 400, and the `reason`
+           is `invalid`, whether or not the link or the text is a duplicate. (The same place as a
+           `clip_key` sent with the wrong `kind`: the request alone shows it.)
+        2. Then whether the link or the text is a duplicate. If it is: 200 `duplicate`, and none
+           of the pictures is looked at, not whether it is there, not whether it is an image, not
+           whether there is room. Nothing is added, the pictures neither. `last_save` is
+           `duplicate` with `item_id`, and `attach_to` is given on its own condition, which the
+           pictures of the request do not change. A picture for an item already saved goes the way
+           of `POST /v1/items/{id}/attachments`: this answer has made the item the one `last_save`
+           names, so its gate is open.
+        3. Only when a new item is to be stored are the pictures looked at, one by one in the
+           order of the request, each for what is wrong with the file itself, in this order: no
+           such file (`file_gone`), bytes not arrived yet (`file_pending`), not an image
+           (`wrong_type`). The first picture at fault gives the `reason` and the sentence; those
+           after it are not looked at. Only when none of them is at fault is the room asked about,
+           once for all of them together (`no_room`).
+
+        A save refused at step 3 is answered 400 `bad_request` and nothing is written: the link or
+        the text is not saved either. The device's `last_save` is then `refused` with the `kind`
+        of the request (`link` or `text`: what was refused is this save, not a picture) and the
+        `reason` `POST /v1/items/{id}/attachments` gives for the same fault.
       x-tier: save
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
@@ -579,6 +800,106 @@ paths:
       responses:
         "204": { description: Deleted }
 
+  /v1/items/{id}/attachments:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [save]
+      operationId: addItemAttachment
+      summary: Add one picture, or the copied text, to the item this device has just saved.
+      description: |
+        The body holds exactly one of `asset_id` (a picture) and `clip_text` (the copied text whose
+        fingerprint the save answered `wanted`). Both, or neither: 400, and the device's `last_save`
+        is not written.
+
+        **Which item.** A device of any tier may add only to the item the last final answer to this
+        device named (`Device.last_save.item_id`: the `item_id` of the answer it has just got; when
+        that answer carried `attach_to`, the same id), and only within `attach_window_minutes` of
+        that answer. Any other id (of another user, unknown, past the window, not the last one), an
+        item that is no longer living, a picture for an item that is not a link or a text, a text
+        for an item that is not a link: 403 `forbidden`, the same sentence for all, which does not
+        tell whether the item exists. That is the only gate. The core does not check whether the
+        answer carried `attach_to`: a picture may be added to an item just answered 201 `saved`.
+        That a client takes a picture of the screen only when it got `attach_to` is the client's
+        rule, not the core's. The gate is judged first: the picture or the text is looked at only
+        once the request has passed it. One 400 comes before the gate: a body that holds both
+        `asset_id` and `clip_text`, or neither. The gate has to know whether a picture or a text
+        was sent, and this 400 reads the body alone, so it tells nothing about the item; it does
+        not write `last_save`. Every other 400 of this operation comes after the gate.
+
+        A 400 or a 403 of this operation is not kept under the `Idempotency-Key`: the same key sent
+        again is handled as a new request. Only an answer that succeeded (200, 201) is replayed.
+
+        **A picture.** `asset_id` is a file of this user, stored, of one of the four image types.
+        No such file, bytes not arrived yet, no room in the storage quota: 400, with the sentences
+        `POST /v1/items` answers for the same three; not an image: 400. When more than one of
+        these holds, the answer is the first in this order: no such file, bytes not arrived yet,
+        not an image, no room. After such a 400 the
+        device's `last_save` is `refused` and still carries the `item_id` of this item, with this
+        answer's time: the same item can be added to again within `attach_window_minutes` of the
+        refusal, and the next press on the same thing is answered `duplicate` with `attach_to`.
+        An item that already has
+        `item_attachments_max` pictures: 200 with `status: full`. That is not an error: nothing is
+        added, the device's `last_save` is not written, and the same `asset_id` can be used as it
+        is to save an item of its own (`POST /v1/items`, `kind: image`). Added: 201 `added`, with
+        `asset_id` and the item's `attachment_ids`.
+        The same picture added again under a new key: 200 `already`, nothing written. `already`
+        comes before `full`: a picture the item already has is answered `already` even when the
+        item has `item_attachments_max` pictures. `full` comes after what is wrong with the file
+        itself and before the room: nothing would be added, so no room is not the reason. A picture
+        counts towards the storage quota while its item is living, once however many refer to it.
+        After 201 the device's `last_save` is `attached` and its time is this answer's, so the next
+        press may add another.
+
+        **The copied text.** `clip_text` is the string whose fingerprint was sent; the core computes
+        the fingerprint again over what it receives. Empty after trimming, or longer than
+        `clip_text_max_chars`: 400. If a living item of this user already holds the same words, as
+        its text or as its `clip_text` (differences in spacing do not count): 200 `already`, nothing
+        stored. Otherwise it is stored, 201 `added`: into this item's `clip_text` when the item was
+        saved less than `attach_window_minutes` ago and has no `clip_text` yet; if not, as a text
+        item of its own, saved as `POST /v1/items` saves a text, and the answer carries its id as
+        `clip_item_id`. Adding the text is the second half of the same run: it never changes
+        `last_save`, whether it succeeds or not.
+
+        The core remembers a fingerprint with the item that holds its text: when the text is added
+        here (stored, or found already there), and when `POST /v1/items` answers `saved` or
+        `duplicate` for a `text` (over the `text` of the request, as received). A fingerprint is
+        "seen" only while that item is living; it goes when the item is deleted. A request that
+        fails leaves nothing behind: the next save of the same link with the same `clip_key` is
+        answered `duplicate` and `wanted` again.
+      x-tier: save
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [asset_id]
+                  additionalProperties: false
+                  properties:
+                    asset_id: { type: string }
+                - type: object
+                  required: [clip_text]
+                  additionalProperties: false
+                  properties:
+                    clip_text: { type: string, maxLength: 200000 }
+      responses:
+        "200":
+          description: Already there (`already`), or the item has all the pictures it can take (`full`). Nothing was written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AttachmentResult" }
+        "201":
+          description: Added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AttachmentResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
   /v1/items/{id}/pin:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -623,6 +944,137 @@ paths:
       x-tier: read
       responses:
         "204": { description: Cleared }
+
+  /v1/items/{id}/thread:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [read]
+      operationId: getItemThread
+      summary: Read the conversation the user has had about one item with the worker assistant the core runs.
+      description: >-
+        A conversation belongs to one account and one item: there is one at a time, it is kept with the item
+        (gone when the item is deleted or expires, when the account is deleted, or when the user starts a new
+        one), and it is read the same from any of the account's devices. What is kept is what the user asked
+        and what the assistant answered, with who answered and when: not what the model was given, and not a
+        question that was stopped or got no answer (the last such question stays only until the next one is
+        asked, so that it can be asked again). A conversation is not a note: it is in no daily digest, no
+        calendar, no lookup and no export, and no assistant can fetch it.
+      x-tier: read
+      responses:
+        "200":
+          description: The conversation, oldest turn first, and whether a question can be asked now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ItemThread" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [read]
+      operationId: sendItemThreadQuestion
+      summary: Ask the next question of the conversation, and wait for its answer.
+      description: >-
+        The question is recorded first, then answered by the worker assistant, with the model and the effort
+        the analysis uses. It is given the item as it was saved (its text, at most the first 60000 characters,
+        and told when the rest was left out; what was recognized from its video; its analysis; its deep-read
+        report when there is one), what this same user wrote or kept (their rules, their preference note when
+        there is one, their notes that bear on the item or the question), and the last
+        `thread_history_max_turns` answered turns of this conversation. Nothing of another user is ever read,
+        no address is opened and nothing is fetched again. An item with an analysis and no text of its own
+        can be asked about all the same: the assistant is told that the original cannot be read
+        (`original_available` is false) and has to say so.
+
+
+        The request is held until the answer is there or the wait is over, and returns the conversation as it
+        then is. The answer is recorded in the conversation as well: a client that left before the answer
+        came reads it with `getItemThread` (a turn stays `pending` while it is awaited, and becomes `failed`
+        when no answer came in time; no turn stays `pending` past its time, whatever happened to the server
+        that was answering it).
+
+
+        `turn_id` is made by the client and names the question: sending the same `turn_id` with the same
+        question again records nothing new and asks nobody again. `after` is the id of the last turn the
+        client has seen (null when it has seen none): when the conversation has moved on since, the answer
+        is 409 and nothing is recorded. One question at a time: while a turn is `pending` the next is 409.
+        409 as well when no question can be asked now (`unavailable` of the conversation says why).
+        Questions count against `ask_per_user_per_day` (429 with `Retry-After` when the day's count is used
+        up or the questions of one device come too fast; nothing is recorded then); one the model did not
+        answer does not count.
+      x-tier: read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [turn_id, after, question]
+              properties:
+                turn_id: { $ref: "#/components/schemas/ThreadTurnId" }
+                after: { type: [string, "null"], maxLength: 64 }
+                question: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        "200":
+          description: The conversation, with the question and what came of it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ItemThread" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [read]
+      operationId: clearItemThread
+      summary: Start a new conversation - the one the user had about this item is deleted.
+      description: >-
+        Deleted for good, with a question that is still being answered (its answer is not recorded when it
+        comes). Notes the user kept from it stay, and so do the conversations about other items, the day's
+        count of questions and the usage numbers. Only the user does this.
+      x-tier: read
+      responses:
+        "200":
+          description: The conversation, now without turns.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ItemThread" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /v1/items/{id}/thread/{turn_id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: turn_id, in: path, required: true, schema: { $ref: "#/components/schemas/ThreadTurnId" } }
+    post:
+      tags: [read]
+      operationId: updateItemThreadTurn
+      summary: Ask a failed or stopped last question again, stop waiting for an answer, or keep an answer as a note.
+      description: >-
+        `retry` asks the last question of the conversation again when it failed or was stopped, and waits as
+        `sendItemThreadQuestion` does (with the same 409 and 429). `stop` ends the wait for a `pending` turn:
+        an answer that comes later is not recorded. `keep` stores an answered turn as a note of the item,
+        signed by the assistant that answered, once (D12: only on the user's word); it does not need a
+        question to be possible now. The note records which question it was kept from (`question` of
+        `NoteSummary` and of `Note`), so a list can tell the notes kept from one item apart. `attempt` is the attempt the client saw: an action for an attempt that
+        is no longer the current one changes nothing.
+      x-tier: read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, attempt]
+              properties:
+                action: { type: string, enum: [retry, stop, keep] }
+                attempt: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: The conversation as it is now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ItemThread" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /v1/digests:
     get:
@@ -699,6 +1151,23 @@ paths:
   /v1/deep-read-queue/{item_id}:
     parameters:
       - { name: item_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [read]
+      operationId: getQueueEntry
+      summary: One item's entry in the queue, the same as its row in the list, with `deep_read` as it is at the moment of the read.
+      description: |
+        The list (`listQueue`) is not paged and returns the newest entries only; this reads the entry
+        of one item wherever it stands in the queue. It only reads: it adds nothing to the queue and
+        changes nothing. 404 when the item is not in this user's queue, whether it was never added,
+        was taken out, belongs to another user, or does not exist.
+      x-tier: read
+      responses:
+        "200":
+          description: The entry
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QueueEntry" }
+        "404": { $ref: "#/components/responses/Error" }
     put:
       tags: [read]
       operationId: addToQueue
@@ -746,10 +1215,15 @@ paths:
     get:
       tags: [read]
       operationId: listNotes
-      summary: Notes, newest first. With `q`, only notes whose title or body contain the words.
+      summary: Notes, newest first. With `q`, only notes whose title or body contain the words. With `item_id`, only the notes that came out of that item.
+      description: Newest first; notes created at the same moment come in the order of their ids. The order is the same with and without `q`, and with and without `item_id`.
       x-tier: read
       parameters:
         - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - name: item_id
+          in: query
+          schema: { type: string, minLength: 1 }
+          description: "Only the notes that came out of this item: this user's notes whose `origin.item_id` is this id, paged like the whole list; with `q` as well, a note must match both. A note keeps the id of the item it came out of after that item is gone, so these notes are given whether the item is still there, has expired, or was deleted by the user. An id that no note of this user came out of gives an empty list and not 404: an item with no note yet, an item of another user, an id that was never an item. An item saved again after it was deleted is a new item with a new id, and the notes of the old one are found by the old id only. Notes of another user are never given."
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
@@ -767,6 +1241,15 @@ paths:
       tags: [read]
       operationId: pasteNote
       summary: The user pastes back what came out of a deep dive, as a note.
+      description: |
+        The files in `asset_ids` are checked against the storage quota together, once. Of those
+        files, the ones that do not count towards the quota at the moment (see `POST /v1/assets`)
+        would start counting with this note; when the quota has no room for all of their bytes
+        taken together, the note is not saved. The answer is 400 with the code `bad_request`, and
+        nothing is written: no note, no reference to any of the files. The refusal is not kept
+        under the `Idempotency-Key`. The `message` says that the storage has no room for the
+        images or files of this note. A note whose files all count already is saved however full
+        the storage is.
       x-tier: read
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
@@ -789,6 +1272,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Note" }
+        "400": { $ref: "#/components/responses/Error" }
 
   /v1/notes/{id}:
     parameters:
@@ -816,9 +1300,22 @@ paths:
       description: |
         `upload_url` is always on the core's own origin and carries its own signature, so the
         upload needs no credential and no extra host permission. On `over_quota` nothing is
-        uploaded; the client still saves the item with the returned `asset_id`, and the core
-        answers `saved_image_skipped_quota` for an image or `saved_file_skipped_quota` for any
-        other file.
+        uploaded and nothing can be saved with the returned `asset_id`. A client may end the save
+        here and tell the user that the storage quota has no room for the image or the file; one
+        that still sends `POST /v1/items` with this `asset_id` gets 400 `bad_request` with the
+        core's sentence, and nothing is written. `over_quota` stays a 200 answer with this
+        `status` and is never an error: clients already released repeat this step for as long as
+        it fails. The same bytes asked for again once there is room are answered `upload`, or
+        `stored` when the bytes are still there.
+
+        What counts towards the quota is what the user can still see: every stored file that an
+        item the user still has, or a note, refers to, and every stored file nothing refers to yet
+        (uploaded, waiting for its item). A file counts once, however many items and notes refer
+        to it. A file whose only items have left the user's lists (expired, or deleted) does not
+        count, although its bytes are kept for a while. When the same bytes are asked for again,
+        such a file is answered `stored` if the quota has room to count its bytes again, and
+        `over_quota` if it has not; nothing about the file changes either way. The same numbers
+        are shown to the user as `storage` in `GET /v1/settings`.
       x-tier: save
       requestBody:
         required: true
@@ -886,7 +1383,10 @@ paths:
     get:
       tags: [read]
       operationId: getStatus
-      summary: What the status bar shows.
+      summary: What the status line and the mark on the settings entry are worked out from.
+      description: |
+        How each assistant is doing, how many items wait, and why today's daily digest is not there.
+        That the latest daily digest is unread is not in this answer: `GET /v1/digests/latest` says it.
       x-tier: read
       responses:
         "200":
@@ -977,7 +1477,9 @@ paths:
       operationId: getSettings
       summary: Rules, who does which step, expiry options, notifications and the calendar image.
       x-tier: read
-      description: A device with the read tier gets the settings without the calendar image address.
+      description: >-
+        A device with the read tier gets the settings without the calendar image address. `storage`
+        is given to both tiers.
       responses:
         "200":
           description: Settings
@@ -1114,6 +1616,58 @@ paths:
                   assistants: { type: array, items: { $ref: "#/components/schemas/Assistant" } }
                   connect_url: { type: string, format: uri, description: The address to enter in an assistant. The same for everyone; not a credential. }
 
+  /v1/assistants/credentials:
+    post:
+      tags: [settings]
+      operationId: createConnectCredential
+      summary: Create an assistant the user runs themselves, with a fixed connect credential.
+      description: |
+        The fallback way to connect. The default is the allow page: the assistant's side starts
+        the authorization itself, the user confirms on the allow page, and the assistant's side
+        receives, keeps and renews its own credential, which the user never handles. This
+        operation is only for an assistant the user runs themselves that cannot start that
+        authorization and can only be given the connect address and a fixed
+        `Authorization: Bearer` request header.
+
+        The assistant exists at once, with `connected_at` set and `last_seen_at` null until it
+        first comes. `kind` and `steps` follow the rules of the allow page: a `chat` assistant
+        can only have `deep_dive`; `triage` is never given; duplicates in `steps` count once.
+
+        This response is the only time the connect credential is given. The core keeps a hash
+        of it; no other response holds it and it cannot be looked up. It does not expire and is
+        not renewed: it works until the assistant is revoked (`revokeAssistant`) or the account
+        is suspended or deleted, and then stops at once. It cannot be replaced in place: revoke
+        the assistant and create another.
+
+        Only a device with the manage tier may call this: a device below it gets 403. An
+        assistant's credential of either kind is not a device credential, so it gets 401 here
+        as on every operation for devices. At most `connect_credentials_per_user_per_day` are
+        created for one user in a day.
+      x-tier: manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, kind, steps]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 40, description: Unique among the user's assistants. }
+                kind: { $ref: "#/components/schemas/AssistantKind" }
+                steps: { type: array, minItems: 1, maxItems: 5, items: { $ref: "#/components/schemas/Step" } }
+      responses:
+        "201":
+          description: "Created. Sent with `Cache-Control: no-store`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectCredentialGrant" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
   /v1/assistants/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -1212,6 +1766,7 @@ paths:
       summary: Is there work for this assistant. A plain request; no model and no tool call needed.
       security:
         - assistantCredential: []
+        - connectCredential: []
       responses:
         "200":
           description: Work waiting, by kind
@@ -1240,6 +1795,7 @@ paths:
       summary: Claim up to 10 pieces of work of one kind. A claim lasts 30 minutes.
       security:
         - assistantCredential: []
+        - connectCredential: []
       requestBody:
         required: true
         content:
@@ -1269,6 +1825,7 @@ paths:
       summary: Extend a claim by another 30 minutes. Only its holder may.
       security:
         - assistantCredential: []
+        - connectCredential: []
       responses:
         "200":
           description: The claim
@@ -1288,6 +1845,7 @@ paths:
       summary: Put the work back.
       security:
         - assistantCredential: []
+        - connectCredential: []
       responses:
         "204": { description: Released }
 
@@ -1305,6 +1863,7 @@ paths:
         expired is still accepted unless another claim already submitted that piece.
       security:
         - assistantCredential: []
+        - connectCredential: []
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -1352,6 +1911,7 @@ paths:
       summary: The user's rules and the settings that matter for one kind of work.
       security:
         - assistantCredential: []
+        - connectCredential: []
       parameters:
         - { name: kind, in: query, required: true, schema: { $ref: "#/components/schemas/WorkKind" } }
       responses:
@@ -1373,6 +1933,7 @@ paths:
       summary: What an assistant needs to work on one item.
       security:
         - assistantCredential: []
+        - connectCredential: []
       parameters:
         - name: for
           in: query
@@ -1399,6 +1960,7 @@ paths:
       summary: The analyses to summarise for a day, including earlier days that were missed.
       security:
         - assistantCredential: []
+        - connectCredential: []
       responses:
         "200":
           description: Context
@@ -1416,6 +1978,7 @@ paths:
       summary: Find text in the user's daily digests and notes, as context for work.
       security:
         - assistantCredential: []
+        - connectCredential: []
       parameters:
         - { name: q, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 100 } }
         - { $ref: "#/components/parameters/Limit" }
@@ -1449,6 +2012,7 @@ paths:
       summary: What the user could dig into now. Optionally narrowed by words.
       security:
         - assistantCredential: []
+        - connectCredential: []
       parameters:
         - { name: q, in: query, schema: { type: string, maxLength: 100 } }
       responses:
@@ -1481,6 +2045,7 @@ paths:
       summary: Record that a deep dive on one item started in this assistant, only when the user asked for it.
       security:
         - assistantCredential: []
+        - connectCredential: []
       requestBody:
         required: true
         content:
@@ -1511,6 +2076,7 @@ paths:
       summary: Save what came out of a deep dive as a note, only after the user said so.
       security:
         - assistantCredential: []
+        - connectCredential: []
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -1560,11 +2126,21 @@ paths:
       responses:
         "200": { description: Metadata, content: { application/json: { schema: { type: object } } } }
 
+  /.well-known/oauth-protected-resource/mcp:
+    get:
+      tags: [authorization]
+      operationId: getProtectedResourceMetadataForEndpoint
+      summary: The same protected resource metadata, at the address RFC 9728 forms from the path of the assistant endpoint.
+      security: []
+      responses:
+        "200": { description: Metadata, content: { application/json: { schema: { type: object } } } }
+
   /oauth/register:
     post:
       tags: [authorization]
       operationId: registerClient
       summary: Dynamic client registration (RFC 7591). Public clients only.
+      description: Rate limited by the caller's address, then 429 `rate_limited` with `Retry-After`.
       security: []
       requestBody:
         required: true
@@ -1580,12 +2156,14 @@ paths:
       responses:
         "201": { description: Registered, content: { application/json: { schema: { type: object } } } }
         "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /oauth/authorize:
     get:
       tags: [authorization]
       operationId: authorize
       summary: Start of the authorization-code flow with PKCE (S256). Redirects the browser to the allow page.
+      description: Rate limited by the caller's address, then 429 `rate_limited` with `Retry-After`.
       security: []
       parameters:
         - { name: response_type, in: query, required: true, schema: { type: string, enum: [code] } }
@@ -1599,12 +2177,16 @@ paths:
       responses:
         "302": { description: To the allow page }
         "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /oauth/token:
     post:
       tags: [authorization]
       operationId: token
       summary: Exchange a code, or rotate a refresh credential. Access lasts one hour.
+      description: >
+        Rate limited by the caller's address, then 429 `rate_limited` with `Retry-After`. That answer has
+        the error shape of every other operation; it is not an OAuth error.
       security: []
       requestBody:
         required: true
@@ -1622,13 +2204,20 @@ paths:
                 refresh_token: { type: string }
       responses:
         "200": { description: Credentials, content: { application/json: { schema: { type: object } } } }
-        "400": { description: OAuth error, content: { application/json: { schema: { type: object } } } }
+        "400":
+          description: >
+            Two shapes. A request that cannot be read at all (no body, no `grant_type`, a
+            `grant_type` that is not in the list) is `bad_request` in the error shape of every other
+            operation. Every other refusal is an OAuth error, `{ "error", "error_description" }`.
+          content: { application/json: { schema: { type: object } } }
+        "429": { $ref: "#/components/responses/Error" }
 
   /oauth/revoke:
     post:
       tags: [authorization]
       operationId: revoke
       summary: Revoke a refresh credential (RFC 7009).
+      description: Rate limited by the caller's address, then 429 `rate_limited` with `Retry-After`.
       security: []
       requestBody:
         required: true
@@ -1641,6 +2230,8 @@ paths:
                 token: { type: string }
       responses:
         "200": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /mcp:
     post:
@@ -1649,6 +2240,7 @@ paths:
       summary: The assistant endpoint (Streamable HTTP, JSON-RPC 2.0). Offers every `x-mcp-tool` operation as a tool.
       security:
         - assistantCredential: []
+        - connectCredential: []
       requestBody:
         required: true
         content:
@@ -1685,6 +2277,10 @@ components:
       type: http
       scheme: bearer
       description: The `poll_secret` returned when the short code was created.
+    connectCredential:
+      type: http
+      scheme: bearer
+      description: A connect credential from `createConnectCredential`, for an assistant the user runs themselves. Fixed; it works until the assistant is revoked.
     assistantCredential:
       type: oauth2
       description: An assistant's access credential from the authorization server.
@@ -1773,6 +2369,84 @@ components:
         last_used_at: { type: [string, "null"], format: date-time }
         notifications: { type: boolean, description: Whether this device registered for notifications. }
         this_device: { type: boolean }
+        last_save:
+          oneOf: [{ $ref: "#/components/schemas/LastSave" }, { type: "null" }]
+          description: |
+            The last final answer the core gave this device on the way of a save; `null` when there was none
+            yet. Only the latest is kept. Absent for an assistant.
+        last_failed:
+          oneOf: [{ $ref: "#/components/schemas/LastFailed" }, { type: "null" }]
+          description: |
+            The last save of this device that was refused; `null` when there was none yet. A later save
+            that went through does not clear it; only a later refusal replaces it. Absent for an assistant.
+            A device reads its own in `GET /v1/devices/me`, as it reads its `last_save`.
+
+    LastSave:
+      type: object
+      required: [at, result, kind]
+      description: |
+        What became of the last save a device sent: saved, a duplicate, or refused and why. One per device,
+        the newer one over the older; no history. It holds no address, no title, no text and none of the
+        sentences the core answered with.
+
+        Written at each of these answers, by the device whose credential the request carried:
+        - `POST /v1/items` 201 → `saved`, 200 → `duplicate`, both with `item_id`;
+        - `POST /v1/items` 400 → `refused`, with `reason` `no_room` (an image or a file the storage has no room
+          for), `bad_address` (the address is not one that can be read, or does not start with http:// or
+          https://), `file_gone` (no row for `asset_id`), `file_pending` (its bytes have not arrived), and
+          `invalid` for any other 400 of a request whose `kind` could be read. A fault in one of its
+          `attachment_ids` is written with the `reason` `POST /v1/items/{id}/attachments` gives the same
+          fault (`no_room`, `file_gone`, `file_pending`, `wrong_type` for a file that is not an image).
+          At this operation `kind` is always the `kind` of the request;
+        - `POST /v1/assets` 413 → `refused` `too_large`; 415 → `refused` `unsupported` (the content type asked
+          for is one the core does not take: asking again gets the same answer); 200 with
+          `status: over_quota` → `refused` `no_room`;
+        - `POST /v1/assets/{id}/complete` 413 → `refused` `too_large`; 415 → `refused` `wrong_type`;
+        - `POST /v1/items/{id}/attachments` with exactly `asset_id` in its body: 201 → `attached`, with the
+          `item_id` of the item the picture was added to and `kind` `image`; 400 → `refused`, `kind` `image`,
+          with the `item_id` of the item the picture was sent for, and `reason` `no_room`, `file_gone`,
+          `file_pending` or `wrong_type` (not an image), and `invalid` for any other. A request that gets
+          this 400 has passed the gate of that operation, so the `item_id` lets no one add to an item they
+          could not add to before.
+        A save with `clip_key` is written as the save of its link (`saved` or `duplicate`, `kind` `link`).
+        At the two asset operations `kind` is `image` for a content type `image/*` and `file` for any other;
+        the core cannot tell there whether the file is for an item or for a note.
+
+        Not written: 401, 409, 429 and 5xx; a request that never got an answer; a repeat under an
+        Idempotency-Key that already has its answer (`at` stays the time of the first answer); a 400 whose
+        `kind` could not be read; the 400 of a `POST /v1/items` sent without an Idempotency-Key (it is
+        answered before the body is read, so it is not written even when the body carries a readable
+        `kind`); `PUT` to the upload address (it carries no device credential); the 409 of
+        `complete` for a file over quota (`POST /v1/assets` wrote it before); `POST /v1/items/{id}/attachments`
+        with `clip_text`, whatever its answer; its 200 (`already`, `full`) and 403 with `asset_id`; its 400
+        for a body that holds both `asset_id` and `clip_text`, or neither.
+
+        A client that meets a `result`, a `kind` or a `reason` it does not know treats it as "there was a
+        save, its outcome is unknown" and does not fail: values will be added to these three.
+
+        What each `reason` means for the person, by shortcut revision, is in `contract/last-save.md`.
+      properties:
+        at: { type: string, format: date-time, description: When the core answered. }
+        result: { type: string, enum: [saved, duplicate, refused, attached] }
+        kind: { $ref: "#/components/schemas/ItemKind" }
+        item_id: { type: string, description: "Present for `saved`, `duplicate` and `attached`, and for `refused` when the answer was the 400 of `POST /v1/items/{id}/attachments` for a picture: the item the picture was sent for. Absent for every other `refused`. The item may have been deleted or have expired since." }
+        reason:
+          type: string
+          enum: [no_room, too_large, bad_address, file_gone, file_pending, wrong_type, unsupported, invalid]
+          description: Present for `refused`.
+
+    LastFailed:
+      type: object
+      required: [at, kind, reason]
+      description: |
+        The last refused save of a device: the `at`, `kind` and `reason` that `LastSave` held when its
+        `result` was `refused`. Written at every answer that writes `last_save` as `refused`, with the same
+        three values, and at no other. It has no `item_id`, whichever answer wrote it. A client that meets a `kind` or a `reason` it does not know treats it
+        as "a save was refused, the reason is unknown" and does not fail.
+      properties:
+        at: { type: string, format: date-time, description: When the core answered. }
+        kind: { $ref: "#/components/schemas/ItemKind" }
+        reason: { type: string, enum: [no_room, too_large, bad_address, file_gone, file_pending, wrong_type, unsupported, invalid] }
 
     DeviceGrant:
       type: object
@@ -1806,6 +2480,8 @@ components:
         text: { type: string, maxLength: 200000, description: "Required for `text`. For `link`, text the client already has (a selection, or the page body)." }
         asset_id: { type: string, description: Required for `image` and `file`. }
         entry: { type: string, maxLength: 40, description: "Which entry point was used, for counts only. Example: `toolbar`, `context-menu`, `share`." }
+        clip_key: { type: string, pattern: "^[0-9a-f]{64}$", description: "Only with `link`. The fingerprint of a copied text the client also holds (`x-shared-rules.clip_key`). The text itself is not in this request." }
+        attachment_ids: { type: array, maxItems: 9, uniqueItems: true, items: { type: string }, description: "Only with `link` and `text`. Ids of stored pictures to save with the item, in this order." }
 
     SaveResult:
       type: object
@@ -1815,7 +2491,23 @@ components:
         item_id: { type: string }
         message_key: { type: string, description: A key of `x-shared-rules.save_messages`. }
         message: { type: string }
-        image_stored: { type: boolean }
+        image_stored: { type: boolean, description: "Present for an `image` or a `file`, and then `true`. `false` was the answer of a save whose bytes did not fit the storage quota; such a save is now refused and `false` is no longer returned." }
+        clip: { type: string, enum: [wanted, already], description: "Present when the request carried `clip_key`. `already`: the core has seen this fingerprint and the item it was remembered with is still living, do not send the text. `wanted`: it has not, send the text." }
+        attach_to: { type: string, description: "Present when a picture may now be added to the item just saved again: the id of that item, for `POST /v1/items/{id}/attachments`." }
+
+    AttachmentResult:
+      type: object
+      required: [item_id, status]
+      description: |
+        The answer of `POST /v1/items/{id}/attachments`. It is not the answer of a save: its `status` is
+        `added`, `already` or `full` and never `saved` or `duplicate`, and it has no `message_key`.
+        `full` is given only when a picture was sent.
+      properties:
+        item_id: { type: string, description: The item of the path. }
+        status: { type: string, enum: [added, already, full], description: "`full`: the item already has `item_attachments_max` pictures and this one was not added." }
+        asset_id: { type: string, description: Present when a picture was sent. }
+        attachment_ids: { type: array, items: { type: string }, description: "Present when a picture was sent: the pictures of the item after this request (with `full`, unchanged), in the order of `Item.attachment_ids`." }
+        clip_item_id: { type: string, description: "Present when the copied text was stored as a text item of its own: that item's id." }
 
     Analysis:
       type: object
@@ -1850,25 +2542,179 @@ components:
         created_at: { type: string, format: date-time }
         stage: { type: string, enum: [saved, triaged, analysed], description: How far the item got. }
         content_unavailable: { type: boolean }
+        unavailable_reason:
+          type: [string, "null"]
+          enum: [video_only, app_only, login, not_found, null]
+          description: >
+            Why the content of the item could not be had, where the core knows it; optional, and absent or null
+            where it does not (and on an older core). Only an item whose content was not had carries one
+            (`content_unavailable` true): where the content was had there is no reason, whatever became of the
+            item's video (`video_state`). The core decides it by rules on the item's address, from
+            its one list of sources a reader cannot get into; no model has a say in it. `video_only`: the post
+            is a video with little or nothing written beside it, and the video could not be read. `app_only`:
+            the page opens only in the source's own app. `login`: the source asks for a login before it shows
+            the page. `not_found`: the page is gone. A client says the reason in its own words by this key,
+            wherever it says that the content was not had (`content_unavailable`) or that the item could not
+            be analysed (`Analysis.unavailable`); without a reason it says what it said before. More values
+            may come: a client takes one it does not know as no reason given.
+        video_state:
+          type: [string, "null"]
+          enum: [reading, recognized, no_speech, too_long, unavailable, null]
+          description: >
+            What became of the item's video; optional, and null when the item has no video (or none was found).
+            `reading`: the core is waiting for what is said in it, and the item is not analysed until that is
+            read or given up on (`video_wait_minutes`). `recognized`: `recognized_text` holds it. `no_speech`,
+            `too_long` and `unavailable`: the video was not read, and the rest of the item is as it was
+            (`content_unavailable` keeps its meaning: nothing at all could be read).
         dispatch_to: { type: [object, "null"], properties: { id: { type: string }, name: { type: string } } }
         days_left: { type: [integer, "null"], description: "Days from the date of today to the date the item ends on, in the time zone of the user. 0 means it ends today. Null when pinned." }
         pinned: { type: boolean }
         signal: { type: [string, "null"], enum: [not_interested, seen, null] }
         in_queue: { type: boolean }
+        working:
+          type: boolean
+          description: >
+            An assistant holds this item now (a claim that has not expired), for sorting or for analysis. False once
+            the analysis is in, when the claim was released or has run out, and for an item nobody has taken. Which
+            assistant holds it, and until when, is not said. Optional: a core older than the field does not send it,
+            and a reader takes its absence as false. Not to be guessed from `stage` (`triaged` is sorted and waiting,
+            whether or not anyone is reading) or from the assistants' `working` in `GET /v1/status` (that is about an
+            assistant, which holds a few items at a time, not about an item).
         analysis: { oneOf: [{ $ref: "#/components/schemas/Analysis" }, { type: "null" }] }
+        attachment_ids:
+          type: array
+          items: { type: string }
+          description: >
+            The pictures of the item, in the order they came to it: those saved with it
+            (`SaveRequest.attachment_ids`, in the order of the request) and then those that came after it was
+            saved, the first to come first; `[]` when there is none. Two kinds come after the save: a picture a
+            client adds (`POST /v1/items/{id}/attachments`), and the cover picture of the post, which the core
+            keeps with the item when it reads the item's page. Which sources' posts have their cover kept is in
+            the core's one list of sources a reader cannot get into (the list `unavailable_reason` is decided
+            from); an item has at most one cover. A cover is a picture of the item like the others: it takes one
+            of the item's `item_attachments_max` places and counts towards the storage quota, and it is not kept
+            when the item has no place left or the account has no room for it. Nothing says which of an item's
+            pictures is the cover. Each is downloaded with `GET /v1/assets/{id}`. Not the item's own file
+            (`asset_id`).
 
     ItemDetail:
       allOf:
         - $ref: "#/components/schemas/Item"
         - type: object
           properties:
-            body: { type: [string, "null"] }
+            body: { type: [string, "null"], description: "The author's own words: the caption, the text of the page. Never what was recognized from a video." }
+            recognized_text: { type: [string, "null"], description: "What was recognized from the sound of the item's video, at most 30000 characters. Not the author's, and it may contain mistakes: show it apart from `body`, with `shared_rules.video.recognized_text_note`. Part of the item: gone with it, and in the export." }
             asset_id: { type: [string, "null"] }
+            clip_text: { type: [string, "null"], description: "A text that was copied when the link was saved, sent along by the client. Not the page's: show it apart from `body`. Part of the item: gone with it, and in the export." }
+            auto_lookup: { $ref: "#/components/schemas/AutoLookup" }
             tags: { type: array, description: "No `expiry:` tag is listed while the item is pinned.", items: { type: string, description: "`kind:value`" } }
             expiry_days: { type: [integer, "null"] }
             expires_at: { type: [string, "null"], format: date-time, description: When the item will be deleted. Null when pinned. }
             retention_set_by: { type: string, enum: [user, triage, default], description: "Who decided how long the item is kept: the user, the sorting step, or nobody yet." }
             assistant_set_by: { type: string, enum: [user, triage, default], description: "Who decided which assistant analyses the item." }
+            can_chat: { type: boolean, description: "Whether the conversation about an item is on in this core (`getItemThread`): false when the operator has set the questions a day to 0, and a question is then answered 409. Whether a question can be asked about this very item now is `unavailable` of its conversation. Absent on an older core: treat as false." }
+
+    AutoLookup:
+      type: object
+      description: >
+        What an automatic lookup found for a post that says little about itself (so far: a short-video post that
+        is little more than a title). Optional: absent when nothing was found, when the item is not such a post,
+        and on an older core. It is not the item's content, neither the author's words nor what the video says,
+        and it may be about something else: it is never part of `body`, `opening` or `recognized_text`, it does
+        not make an item count as read (with the one exception that follows), the lookup by keyword does
+        not look in it, and lists and notifications do not carry it. The exception is a post of a source in the
+        core's one list of sources a reader cannot get into (the list `unavailable_reason` is decided from)
+        whose page was read, with no text of the client's saved beside it (`SaveRequest.text`), but whose
+        author wrote too little and which has no picture (`attachment_ids`): when the lookup found something
+        about it, it is not an item whose content could not be had (`content_unavailable`); it is one only
+        when the lookup found nothing either. Show it apart from `body` and
+        `recognized_text`, under `shared_rules.auto_lookup.label` and with `shared_rules.auto_lookup.note`. An
+        analysis may say something from an entry only in a point that begins with
+        `shared_rules.auto_lookup.point_prefix` and holds the entry's `url`; the daily digest is written without
+        such points. Part of the item: gone with it, and in the export. An object, so that what a later lookup
+        adds beside `items` gets a name of its own: a client ignores the fields it does not know.
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: The entries sure enough to be shown, the surest first; never empty.
+          items: { $ref: "#/components/schemas/AutoLookupEntry" }
+
+    AutoLookupEntry:
+      type: object
+      required: [url]
+      properties:
+        kind: { type: string, description: "What the entry is, in a word of the lookup's own: so far `repository` (a public code repository the post seems to be about) and `author_article` (an article by the post's author). Not a closed list: more kinds will come, and a client shows a kind it does not know as a plain link with its title. Empty when the lookup gave none." }
+        title: { type: string, description: "The entry's own title or name." }
+        url: { type: string, format: uri, description: "Where the entry is: a public http or https address." }
+        source: { type: string, description: "Where it was found: the name of a site, or a host." }
+        reason: { type: string, description: "Why the lookup takes it to be related to the post, in the lookup's own words." }
+        confidence: { type: [number, "null"], minimum: 0, maximum: 1, description: "How sure the lookup is, from 0 to 1. Null when it gave no number." }
+        summary: { type: string, description: "The beginning of what the entry itself says. Empty when there is none." }
+
+    ThreadTurnId:
+      type: string
+      minLength: 16
+      maxLength: 64
+      pattern: '^[A-Za-z0-9_-]+$'
+
+    ThreadAnswer:
+      type: object
+      required: [answer, assistant, read, left_today]
+      properties:
+        answer: { type: string, description: "Plain text with Markdown marks, at most 8000 characters." }
+        assistant: { $ref: "#/components/schemas/Signature" }
+        read:
+          type: object
+          description: >-
+            What the assistant was given for this answer besides the item's own text, so that a client can
+            say it. Everything in it belongs to the user who asked.
+          required: [analysis, deep_read, rules, preference, notes]
+          properties:
+            analysis: { type: boolean, description: The item's analysis. }
+            deep_read: { type: boolean, description: The item's deep-read report. }
+            rules: { type: boolean, description: The user's rules. }
+            preference: { type: boolean, description: The user's preference note. }
+            notes:
+              type: array
+              description: The user's notes that were given, at most 8.
+              items:
+                type: object
+                required: [id, title]
+                properties:
+                  id: { type: string }
+                  title: { type: string }
+        left_today: { type: integer, minimum: 0, description: "How many more questions this account could ask that day after this one." }
+
+    ItemThread:
+      type: object
+      required: [title, site, url, unavailable, original_available, turns]
+      properties:
+        title: { type: string }
+        site: { type: [string, "null"] }
+        url: { type: [string, "null"] }
+        unavailable:
+          type: [string, "null"]
+          enum: [off, analysis, assistant, null]
+          description: "Why no question can be asked now: `off` - the operator has set the questions a day to 0 (`can_chat` is false); `analysis` - the item has neither a usable analysis nor anything to read; `assistant` - the core has no model to ask, or the account's worker assistant is gone. Null: a question can be asked. The turns that are there are returned either way."
+        original_available: { type: boolean, description: "Whether the item's own text (or its file) can be read alongside the analysis. False: an answer rests on the analysis alone, and says so." }
+        turns:
+          type: array
+          description: Oldest first.
+          items:
+            type: object
+            required: [id, question, attempt, status, answer, failure, note_id]
+            properties:
+              id: { $ref: "#/components/schemas/ThreadTurnId" }
+              question: { type: string }
+              attempt: { type: integer, minimum: 1 }
+              status: { type: string, enum: [pending, answered, failed, stopped] }
+              answer:
+                oneOf:
+                  - { $ref: "#/components/schemas/ThreadAnswer" }
+                  - { type: "null" }
+              failure: { type: [string, "null"], description: "One sentence in the user's language on why there is no answer, for a `failed` turn." }
+              note_id: { type: [string, "null"], description: The note this answer was kept as. }
 
     Digest:
       type: object
@@ -1891,6 +2737,7 @@ components:
             properties:
               item_id: { type: string }
               title: { type: string }
+              site: { type: [string, "null"], description: "Name of the source site, the same value as the item's `site`. Never the raw address. Null when the item has no source or was deleted." }
               line: { type: string }
               verdict: { $ref: "#/components/schemas/Verdict" }
               available: { type: boolean, description: False once the item was deleted; the line stays. }
@@ -1903,7 +2750,9 @@ components:
             properties:
               item_id: { type: string }
               title: { type: string }
+              site: { type: [string, "null"], description: "Name of the source site, the same value as the item's `site`. Never the raw address. Null when the item has no source or was deleted." }
               signal: { type: [string, "null"] }
+              verdict: { $ref: "#/components/schemas/Verdict" }
               in_queue: { type: boolean }
               available: { type: boolean }
               can_restore: { type: boolean }
@@ -1946,12 +2795,14 @@ components:
 
     NoteSummary:
       type: object
-      required: [id, title, created_at]
+      required: [id, title, created_at, item_id]
       properties:
         id: { type: string }
         title: { type: string }
         excerpt: { type: string }
         created_at: { type: string, format: date-time }
+        item_id: { type: [string, "null"], description: "The item the note came out of, the same as `origin.item_id` of the note. Always there; null when it came out of none." }
+        question: { type: [string, "null"], description: "The question this note was kept from, when it is an answer of a conversation about an item kept as a note (`updateItemThreadTurn` with `keep`): the question of that turn as the user asked it, with each line break and the blanks around it made one space, and nothing put before it. Null or absent for every other note (handed back by an assistant, pasted back by the user), and absent on an older core. The note's `body` is as it was and still opens with the question." }
 
     Note:
       type: object
@@ -1962,6 +2813,7 @@ components:
         body: { type: string }
         created_at: { type: string, format: date-time }
         assistant: { $ref: "#/components/schemas/Signature" }
+        question: { type: [string, "null"], description: "The question this note was kept from; the same as `question` of its `NoteSummary`. Null or absent when the note was not kept from a conversation about an item." }
         origin:
           type: [object, "null"]
           properties:
@@ -1993,6 +2845,7 @@ components:
               state: { type: string, enum: [working, recent, quiet, never], description: "`working`: holds a claim now. `recent`: came within a day. `quiet`: has not come for more than a day." }
               last_seen_at: { type: [string, "null"], format: date-time }
         saved_today: { type: integer }
+        ever_saved: { type: boolean, description: "True once the user has saved at least one item, and from then on: deleting items later does not change it, and neither does the month the account was made in, the current month's count or what is listed now. False for a user who has never saved anything. A core that does not send it has not said either way." }
         waiting: { type: integer, description: Items not analysed yet. }
         oldest_waiting_deleted_on: { type: [string, "null"], description: The day the oldest waiting item will be deleted. }
         no_digest_reason: { type: [string, "null"], enum: [not_yet_time, nothing_analysed, no_assistant, waiting_for_assistant, null] }
@@ -2025,7 +2878,7 @@ components:
 
     Assistant:
       type: object
-      required: [id, name, kind, steps, built_in]
+      required: [id, name, kind, steps, built_in, fixed_credential]
       properties:
         id: { type: string }
         name: { type: string }
@@ -2034,18 +2887,27 @@ components:
         built_in: { type: boolean }
         connected_at: { type: [string, "null"], format: date-time }
         last_seen_at: { type: [string, "null"], format: date-time }
-        runs_at: { type: [string, "null"], description: Where the content is sent. }
+        runs_at: { type: [string, "null"], description: "Where the content is sent. Null for an assistant with a connect credential: the core does not know where it runs." }
+        fixed_credential: { type: boolean, description: "True for an assistant that was created with a connect credential, false for every other one, the built-in ones included. Always sent." }
+
+    ConnectCredentialGrant:
+      type: object
+      required: [credential, assistant]
+      properties:
+        credential: { type: string, description: "The connect credential, given this once. Sent by the assistant as the bearer value. It starts with `ke_` followed by 43 characters of the URL-safe base64 alphabet (32 random bytes)." }
+        assistant: { $ref: "#/components/schemas/Assistant" }
 
     Settings:
       type: object
-      required: [rules, expiry_options, notify, timezone, lang, roles, calendar_image]
+      required: [rules, expiry_options, notify, timezone, lang, always_my_language, roles, calendar_image, storage]
       properties:
         rules: { type: string, maxLength: 4000 }
         preference: { type: [string, "null"], description: Read-only. Reserved. }
         expiry_options: { type: array, items: { type: integer, minimum: 1, maximum: 365 } }
         notify: { type: boolean }
         timezone: { type: string }
-        lang: { $ref: "#/components/schemas/Lang" }
+        lang: { $ref: "#/components/schemas/Lang", description: "The language of the interface. It is also the language of an analysis or a daily digest when always_my_language is on, and when the item's own language cannot be told (no text to read, too few letters to judge, or a script other than Chinese and Latin)." }
+        always_my_language: { type: boolean, description: "Off by default: an analysis and a daily digest are written in the language of the item itself (see lang for the cases where that cannot be told). On: every new analysis and daily digest is written in lang, whatever language the item is in. Only what is written afterwards is affected; what already exists is not rewritten or translated." }
         email: { type: string, description: "The email of the account. Only for the manage tier." }
         roles:
           type: object
@@ -2061,6 +2923,16 @@ components:
           properties:
             enabled: { type: boolean }
             url: { type: [string, "null"], description: Only for the manage tier. Not a credential. }
+        storage:
+          type: object
+          description: >-
+            Read-only: how much of the storage quota is in use, for both tiers. It is not part of
+            `SettingsChange` and not part of the export. A client that gets settings without it
+            (a core older than this field) shows no usage.
+          required: [used_bytes, quota_bytes]
+          properties:
+            used_bytes: { type: integer, minimum: 0, description: "Bytes of the stored files that count towards the quota, as `POST /v1/assets` counts them, read when the answer is made. Not capped: it can be larger than `quota_bytes`." }
+            quota_bytes: { type: integer, minimum: 1, description: "The quota in bytes (`x-limits.storage_quota_bytes`)." }
 
     Export:
       type: object
@@ -2085,13 +2957,14 @@ components:
             created_at: { type: string, format: date-time }
         settings:
           type: object
-          required: [rules, expiry_options, notify, timezone, lang, roles, calendar_image_enabled]
+          required: [rules, expiry_options, notify, timezone, lang, always_my_language, roles, calendar_image_enabled]
           properties:
             rules: { type: string }
             expiry_options: { type: array, items: { type: integer } }
             notify: { type: boolean }
             timezone: { type: string }
             lang: { $ref: "#/components/schemas/Lang" }
+            always_my_language: { type: boolean }
             roles:
               type: object
               description: "The assistant set for each step, or null."
@@ -2135,7 +3008,7 @@ components:
           items: { $ref: "#/components/schemas/Note" }
         items:
           type: array
-          description: "The items that still exist, oldest first."
+          description: "The items that still exist, oldest first. Each carries its `clip_text` and its `attachment_ids`; the pictures are among `files`. No fingerprint of a copied text is exported."
           items:
             allOf:
               - $ref: "#/components/schemas/ItemDetail"
@@ -2165,6 +3038,7 @@ components:
         notify: { type: boolean }
         timezone: { type: string }
         lang: { $ref: "#/components/schemas/Lang" }
+        always_my_language: { type: boolean }
         roles:
           type: object
           additionalProperties: false
@@ -2208,7 +3082,8 @@ components:
               steps: { type: array, items: { $ref: "#/components/schemas/Step" } }
         default_analysis_assistant: { type: [string, "null"] }
         expiry_options: { type: array, items: { type: integer } }
-        lang: { $ref: "#/components/schemas/Lang" }
+        lang: { $ref: "#/components/schemas/Lang", description: "The language of the account. Write in it when always_my_language is true, and when the item's own language cannot be told." }
+        always_my_language: { type: boolean, description: "True: write every analysis and daily digest in lang, whatever language the item is in. False or absent: write each analysis in the language of the item itself, and a daily digest in the language most of that day's analyses are in (lang when they are evenly mixed)." }
         timezone: { type: string }
 
     ItemContext:
@@ -2226,9 +3101,38 @@ components:
             url: { type: [string, "null"] }
             opening: { type: string, description: The first part of the content. For `triage` this is all that is given. }
             body: { type: [string, "null"], description: For a text file (plain text or Markdown) this holds the file's text. }
+            recognized_text: { type: [string, "null"], description: "What was recognized from the sound of the item's video. Not the author's, and it may contain mistakes: say \"the video says …\", and do not take a name or a number in it as fact." }
+            video_state: { type: [string, "null"], enum: [reading, recognized, no_speech, too_long, unavailable, null], description: See `Item.video_state`. }
             content_unavailable: { type: boolean }
             asset_type: { type: [string, "null"], description: The content type of the item's file. }
             asset_url: { type: [string, "null"], description: A short-lived download address for an image or file. }
+            clip_text: { type: [string, "null"], description: "A text the user had copied when saving the link. Not the page's words." }
+            auto_lookup:
+              type: object
+              description: >
+                What an automatic lookup found for a post that says little about itself (`Item.auto_lookup`). Given
+                for `analysis` only, and absent when there is nothing. It is not the item's content, neither the
+                author's words nor what the video says, and it may be about something else. In an analysis,
+                whatever is taken from an entry goes only into a point; that point begins with `point_prefix` and
+                holds the entry's `url`. Nothing of it goes into `summary`, `key_fact` or `related_hint`, and it is
+                never written as what the video, the post or the author says.
+              required: [note, point_prefix, items]
+              properties:
+                note: { type: string, description: "What these entries are and how an analysis may use them, in the language of the account (`shared_rules.auto_lookup.assistant_note`)." }
+                point_prefix: { type: string, description: "How a point that says something from an entry begins, in the language of the account (`shared_rules.auto_lookup.point_prefix`). For an analysis written in the other language, use that language's text." }
+                items:
+                  type: array
+                  description: "The entries handed to the analysis: those of `Item.auto_lookup` whose `url` is at most 160 characters, so that a point can hold it."
+                  items: { $ref: "#/components/schemas/AutoLookupEntry" }
+            attachments:
+              type: array
+              description: "The pictures of the item, those of `Item.attachment_ids` and in its order: those saved with it, then those that came after, a picture the user added or the cover picture the core kept for the post. Nothing says which one is the cover. Empty when there is none."
+              items:
+                type: object
+                required: [asset_type, asset_url]
+                properties:
+                  asset_type: { type: string }
+                  asset_url: { type: string, description: A short-lived download address. }
             saved_at: { type: string, format: date-time }
         analysis: { oneOf: [{ $ref: "#/components/schemas/Analysis" }, { type: "null" }] }
         deep_read: { oneOf: [{ $ref: "#/components/schemas/DeepReadReport" }, { type: "null" }] }
@@ -2321,7 +3225,14 @@ components:
       properties:
         kind: { const: digest }
         day: { $ref: "#/components/schemas/Day" }
-        summary: { type: string, maxLength: 600, description: A few sentences on what was saved. Plain text. }
+        summary:
+          type: string
+          maxLength: 600
+          description: |
+            A few sentences on what was saved. Plain text. If it states how many items were saved or
+            covered, the number must be the number of entries in `analyses` of the digest context (the
+            number the digest then shows as its count); a summary that states another number is refused
+            with `invalid_result`. When unsure, state no number.
         worth:
           type: array
           maxItems: 50

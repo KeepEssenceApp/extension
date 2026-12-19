@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
-import { ASSET, checkZipVersion, zipVersion } from '../../dev/release-zip.mjs';
+import { ASSET, checkZipVersion, generateNotes, INSTALL_NOTES, installNotes, zipVersion } from '../../dev/release-zip.mjs';
 
 // extension#8: the v1.2.1 and v1.2.2 ZIPs both said 1.0.0 in manifest.json. The release now builds the ZIP as the
 // version it is about to get and checks that file before it is uploaded (dev/release-zip.mjs). The ZIPs here are
@@ -117,4 +117,65 @@ test('.releaserc.json runs the check before anything is published, on the file i
     [ASSET],
     'the Release uploads the file the check reads, and only that file',
   );
+});
+
+/* extension#16: the extension is in no store, so the page of every release says how to install the ZIP, and that an
+   extension loaded unpacked never updates itself. The release run writes it (the `generateNotes` step of this
+   plugin), so no release page is edited by hand. */
+test('every release page says how to install: one paragraph in Chinese, one in English, after the list of changes', () => {
+  const notes = generateNotes();
+  assert.equal(notes, installNotes());
+  const paragraphs = notes.trim().split('\n\n');
+  assert.deepEqual(paragraphs, ['### 装上 · Install', INSTALL_NOTES.zh, INSTALL_NOTES.en]);
+  for (const p of [INSTALL_NOTES.zh, INSTALL_NOTES.en]) assert.ok(!p.includes('\n'), 'each is one paragraph');
+  // the file a person is told to download is the file the release uploads
+  for (const p of [INSTALL_NOTES.zh, INSTALL_NOTES.en]) assert.ok(p.includes(`\`${ASSET}\``));
+  // developer mode, then load unpacked
+  assert.match(INSTALL_NOTES.zh, /打开右上角的「开发者模式」，点「加载已解压的扩展程序」/);
+  assert.match(INSTALL_NOTES.en, /switch on “Developer mode” at the top right, click “Load unpacked”/);
+  // it does not update itself: every version is downloaded, unpacked and reloaded by hand
+  assert.match(INSTALL_NOTES.zh, /不会自动更新。.*每出一版，都要自己再下载，解压到同一个文件夹，然后到扩展卡片上点一下刷新。$/);
+  assert.match(INSTALL_NOTES.en, /does not update itself\. .*for every new version, download it again, unpack it into the same folder, then press the reload button on the extension’s card\.$/);
+  // a release page is not the place for a credential, an account or an address other than the browser's own pages
+  assert.ok(!/https?:\/\//.test(notes));
+});
+
+test('the install paragraphs use README.md\'s own sentences wherever it has one', () => {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  const fromReadme = {
+    zh: [
+      '下载 `keepessence-extension.zip`，解压到一个不会删的文件夹',
+      '打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`），打开右上角的「开发者模式」，点「加载已解压的扩展程序」，选',
+      '选解压出来的那个文件夹。',
+      '装好后浏览器会自己打开扩展的选项页。从拼图图标的菜单里把「存入到 KeepEssence」固定到工具栏。',
+      '浏览器记的是目录，不是副本：',
+      '到扩展卡片上点一下刷新。',
+    ],
+    en: ['unpack it into a folder you will keep', 'pen `chrome://extensions`', 'choose that folder'],
+  };
+  // "下载下面的": on a release page the file is in the list under the text, so one word is added to README's sentence
+  const said = { zh: INSTALL_NOTES.zh.replace('下载下面的 ', '下载 '), en: INSTALL_NOTES.en };
+  for (const lang of ['zh', 'en'] as const) {
+    for (const sentence of fromReadme[lang]) {
+      assert.ok(readme.includes(sentence), `README.md no longer says: ${sentence}`);
+      assert.ok(said[lang].includes(sentence), `the release page does not say, as README.md does: ${sentence}`);
+    }
+  }
+});
+
+test('.releaserc.json lets this plugin add to the release page, after the list of changes', () => {
+  const rc = JSON.parse(readFileSync(new URL('../../.releaserc.json', import.meta.url), 'utf8'));
+  const names: string[] = rc.plugins.map((p: string | [string, unknown]) => (typeof p === 'string' ? p : p[0]));
+  const changes = names.indexOf('@semantic-release/release-notes-generator');
+  const install = names.indexOf('./dev/release-zip.mjs');
+  assert.ok(changes >= 0 && install > changes, 'semantic-release joins the notes in the order of the plugins');
+  const github = rc.plugins.find((p: unknown) => Array.isArray(p) && p[0] === '@semantic-release/github');
+  assert.equal(github[1].releaseBodyTemplate, undefined, 'the release page is the notes as they are: nothing rewrites them');
+});
+
+test('the command prints what the release page will say about installing', () => {
+  const script = fileURLToPath(new URL('../../dev/release-zip.mjs', import.meta.url));
+  const out = spawnSync(process.execPath, [script, '--notes'], { encoding: 'utf8' });
+  assert.equal(out.status, 0);
+  assert.equal(out.stdout, installNotes());
 });

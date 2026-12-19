@@ -1,8 +1,10 @@
-/* The ZIP a release uploads, and the one check it has to pass first (extension#8).
+/* The ZIP a release uploads, the one check it has to pass first (extension#8), and how to install it,
+   which every release page says (extension#16).
 
    node dev/release-zip.mjs 1.2.3                 build the ZIP as version 1.2.3 and check it.
                                                   A drill: no tag, no GitHub Release, nothing is published.
    node dev/release-zip.mjs --check <zip> 1.2.3   only check a ZIP
+   node dev/release-zip.mjs --notes               print what the release page says about installing
 
    semantic-release loads this file as a plugin (.releaserc.json). Its `prepare` step runs once the
    next version is known and before the tag and the GitHub Release exist, so when the check throws
@@ -59,6 +61,34 @@ export function packageRelease(version) {
   return checkZipVersion(asset, version);
 }
 
+/* How to install the ZIP: one paragraph in Chinese, one in English. The extension is in no store, so the
+   release page is where a person learns it, and a browser never updates an extension that was loaded
+   unpacked: the page of every version has to say so. The sentences are README.md's ("装上") wherever it
+   has one; tests/unit/release-zip.test.ts holds them to it. */
+export const INSTALL_NOTES = {
+  zh:
+    '下载下面的 `keepessence-extension.zip`，解压到一个不会删的文件夹。' +
+    '打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`），打开右上角的「开发者模式」，点「加载已解压的扩展程序」，选解压出来的那个文件夹。' +
+    '装好后浏览器会自己打开扩展的选项页。从拼图图标的菜单里把「存入到 KeepEssence」固定到工具栏。' +
+    '这样装的扩展不会自动更新。浏览器记的是目录，不是副本：每出一版，都要自己再下载，解压到同一个文件夹，然后到扩展卡片上点一下刷新。',
+  en:
+    'Download `keepessence-extension.zip` below and unpack it into a folder you will keep. ' +
+    'Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), switch on “Developer mode” at the top right, click “Load unpacked” and choose that folder. ' +
+    'The browser then opens the extension’s options page by itself. Pin “Save to KeepEssence” to the toolbar from the puzzle-piece menu. ' +
+    'An extension installed this way does not update itself. The browser remembers the folder, not a copy: for every new version, download it again, unpack it into the same folder, then press the reload button on the extension’s card.',
+};
+
+/** The section of a release page that says how to install: a heading and the two paragraphs. */
+export function installNotes() {
+  return `### 装上 · Install\n\n${INSTALL_NOTES.zh}\n\n${INSTALL_NOTES.en}\n`;
+}
+
+/** The semantic-release step that writes the release page. semantic-release joins what every plugin's
+    `generateNotes` returns, in the order of .releaserc.json: the list of changes first, then this. */
+export function generateNotes() {
+  return installNotes();
+}
+
 /** The semantic-release step: runs after the next version is worked out, before anything is published. */
 export function prepare(_config, { nextRelease, logger }) {
   logger.log('Packaging the extension as %s', nextRelease.version);
@@ -81,9 +111,10 @@ function isTheCommand() {
 if (isTheCommand()) {
   const [first, zip, version] = process.argv.slice(2);
   try {
-    if (first === '--check' && zip && version) console.log(`ok: ${zip} says version ${checkZipVersion(zip, version)}, the same as the release ${version}`);
+    if (first === '--notes' && !zip) process.stdout.write(installNotes());
+    else if (first === '--check' && zip && version) console.log(`ok: ${zip} says version ${checkZipVersion(zip, version)}, the same as the release ${version}`);
     else if (first && !first.startsWith('-') && !zip) console.log(`ok: ${ASSET} built as ${packageRelease(first)} and its manifest.json says so`);
-    else throw new Error('usage: node dev/release-zip.mjs <x.y.z>   |   node dev/release-zip.mjs --check <zip> <x.y.z>');
+    else throw new Error('usage: node dev/release-zip.mjs <x.y.z>   |   node dev/release-zip.mjs --check <zip> <x.y.z>   |   node dev/release-zip.mjs --notes');
   } catch (e) {
     console.error(`FAIL: ${e.message}`);
     process.exit(1);
