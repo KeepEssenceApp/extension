@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -178,15 +179,63 @@ test('every release page says how to install, in the settled words: the steps an
   assert.ok(!/https?:\/\//.test(notes));
 });
 
-test('README.md says how to install in the release page\'s words, word for word, in Chinese and in English (extension#22)', () => {
+/* extension#28 changes README.md only: what a release page says stays as it is published. The text that the release
+   writes is, character for character, the "装上 · Install" part of the page of v1.2.6 (read back from GitHub on
+   2026-12-19 and compared by program; the page has it without the line break at its very end). Its length and its
+   digest are held here, so that not one character of it moves without this case saying so. */
+test('the release page text is what the page of v1.2.6 says, character for character (extension#28)', () => {
+  const notes = installNotes();
+  assert.equal(generateNotes(), notes);
+  assert.equal(Buffer.byteLength(notes), 1845);
+  assert.equal(createHash('sha256').update(notes).digest('hex'), '03be8773182e2828b71d6dd37163dae9fb49e6eccbb3fd7379b5c0aeb5dbb29a');
+});
+
+/* extension#28: README.md and a release page differ in step 1, and nowhere else. On a release page the file is in the
+   list under the text, so step 1 says "below" (SETTLED above). README.md has no such list: there the name of the file
+   is itself the link to the latest release's file, and nothing says "below". Both first steps are held word for word,
+   each where it belongs. README.md's are the user-experience review's (extension#22, comment 7864943880); the address
+   is the one GitHub gives the latest release's file. */
+const README_STEP_1 = {
+  zh: '1. 下载 [keepessence-extension.zip](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip)，解压到一个以后不会删的文件夹。',
+  en: '1. Download [keepessence-extension.zip](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip) and unpack it into a folder you will keep.',
+};
+/** What README.md says in one language: its own step 1, then steps 2 to 6 and the paragraph about updating exactly as a release page says them. */
+const readmeInstallText = (lang: 'zh' | 'en') => `${[README_STEP_1[lang], ...SETTLED[lang].steps.slice(1)].join('\n')}\n\n${SETTLED[lang].update}`;
+
+test('README.md says how to install in the release page\'s words, word for word, in Chinese and in English; only step 1 differs, where the name of the file is the link to it (extension#22, extension#28)', () => {
   const section = between(readme(), '\n## 装上\n', '\n## 接入\n');
-  for (const lang of ['zh', 'en'] as const) assert.ok(section.includes(`\n\n${installText(lang)}\n\n`), `README.md does not say, as the release page does (${lang}):\n${installText(lang)}`);
-  // step 1 says "below": on a release page the file is in the list under the text; in README.md its link is under the steps
-  const link = `(https://github.com/KeepEssenceApp/extension/releases/latest/download/${ASSET})`;
-  assert.ok(section.indexOf(link) > section.indexOf(installText('en')), 'the link to the file is under the steps');
+  for (const lang of ['zh', 'en'] as const) {
+    // one language's part in one piece: README.md's step 1, then the release page's text
+    assert.ok(section.includes(`\n\n${readmeInstallText(lang)}\n\n`), `README.md does not say (${lang}):\n${readmeInstallText(lang)}`);
+    // from step 2 to the end it is what a release page says, character for character
+    const fromStep2 = installText(lang).slice(installText(lang).indexOf('\n') + 1);
+    assert.ok(fromStep2.startsWith('2. ') && fromStep2.endsWith(SETTLED[lang].update));
+    assert.ok(section.includes(`\n${fromStep2}\n\n`), `README.md does not say, as the release page does, from step 2 on (${lang}):\n${fromStep2}`);
+    // each first step is only where it belongs
+    assert.ok(!section.includes(SETTLED[lang].steps[0] ?? ''), `the release page's step 1 ("below") is not in README.md (${lang})`);
+    assert.ok(!installNotes().includes(README_STEP_1[lang]), `README.md's step 1 is not on a release page (${lang})`);
+  }
+  // the two first steps are one sentence, apart from how the file is named: a link here, "below" and its name there
+  const link = `[${ASSET}](https://github.com/KeepEssenceApp/extension/releases/latest/download/${ASSET})`;
+  assert.equal(README_STEP_1.zh.replace(` ${link}`, `下面的 \`${ASSET}\``), SETTLED.zh.steps[0]);
+  assert.equal(README_STEP_1.en.replace(link, `\`${ASSET}\` below`), SETTLED.en.steps[0]);
+  // the link is in step 1, once in each language, and nowhere else in this part: the line under the steps is gone
+  assert.equal(section.split(link).length - 1, 2, 'the link to the file is in step 1 of each language, and only there');
+  assert.equal(section.split('releases/latest').length - 1, 2, 'no other link to the latest release in this part');
+  assert.ok(!section.includes('下载 · Download'), 'the line under the steps is gone');
   // the steps are said once: building it yourself points at them and does not say them again in other words
   for (const lang of ['zh', 'en'] as const) assert.equal(section.split(SETTLED[lang].steps[2] ?? '').length, 2, `step 3 is in README.md once (${lang})`);
   assert.ok(!section.includes('点「加载已解压的扩展程序」，选'), 'the earlier wording of loading it is gone');
+});
+
+test('README.md says "save only" without the inner word for a tier, and names loading it as step 4 and the browser\'s button do (extension#28)', () => {
+  const text = readme();
+  assert.ok(text.includes('\n- **只有「只存入」权限**。'), 'what the extension may do, in the settled words');
+  assert.ok(!text.includes('「只存入」档'), 'the inner word is gone');
+  assert.ok(text.includes('先以「加载未打包的扩展」的方式用。'), 'the status line names it as step 4 does');
+  assert.ok(SETTLED.zh.steps[3]?.includes('「加载未打包的扩展程序」'), 'step 4 names the same button');
+  // step 4 still gives the other name some versions show, 「加载已解压的扩展程序」; the status line no longer uses it
+  assert.ok(!text.includes('「加载已解压的扩展」'), 'the earlier wording of the status line is gone');
 });
 
 test('the names the steps quote are the ones the extension shows: the button of the options page, and the extension in the browser\'s menu (extension#22)', () => {

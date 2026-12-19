@@ -3,7 +3,7 @@
 KeepEssence 的浏览器扩展：把网页、文字、链接、图片存进来。
 The KeepEssence browser extension: save pages, text, links and images.
 
-状态：可以开内测。你下载的那个包是哪一版，看 [Releases](https://github.com/KeepEssenceApp/extension/releases) 页面上它的发布标签；v1.2.1 和 v1.2.2 在浏览器里都显示 1.0.0。Chromium 系浏览器（Chrome、Edge、Brave），Manifest V3。还没上架任何商店，先以「加载已解压的扩展」的方式用。
+状态：可以开内测。你下载的那个包是哪一版，看 [Releases](https://github.com/KeepEssenceApp/extension/releases) 页面上它的发布标签；v1.2.1 和 v1.2.2 在浏览器里都显示 1.0.0。Chromium 系浏览器（Chrome、Edge、Brave），Manifest V3。还没上架任何商店，先以「加载未打包的扩展」的方式用。
 Status: open for the internal beta. The version of the package you downloaded is its release tag on the [Releases](https://github.com/KeepEssenceApp/extension/releases) page; v1.2.1 and v1.2.2 both show 1.0.0 in the browser. Chromium-based browsers (Chrome, Edge, Brave), Manifest V3. Not in any store yet, so use it by loading it unpacked.
 
 ## 它做什么
@@ -19,14 +19,14 @@ Status: open for the internal beta. The version of the package you downloaded is
 - **一个动作**。没有弹窗，没有要再点一下的窗口。完成时页面右下角说一句话，几秒后自己消失。
 - **不说比事实多的话**。核心答复了才说「已存入」；之前存过就说存过；没存入说原因；没联网就说排着队，联网后自动存入，那时不再出声。
 - **像密码的内容先问**。选中的文字像密码或凭据时，页面上问一句，两个按钮：存入、不存。不悄悄上传，也不悄悄丢掉。识别规则不在扩展里，是从核心的 `GET /v1/meta` 取来的那一份。
-- **只有「只存入」档的权限**。扩展看不到任何已存入的内容，没有任何读的界面，不收通知。
+- **只有「只存入」权限**。扩展看不到任何已存入的内容，没有任何读的界面，不收通知。
 - **界面上不出现凭据**。接入用短码，凭据存在浏览器里，不显示、不能复制。
 - 页面不让扩展动的地方（浏览器自己的页面、扩展商店）：工具栏按钮上出一个标记，再发一条系统通知，说的是同一句话。
 - 中文和英文，跟随浏览器的语言。
 
 ## 装上
 
-1. 下载下面的 `keepessence-extension.zip`，解压到一个以后不会删的文件夹。
+1. 下载 [keepessence-extension.zip](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip)，解压到一个以后不会删的文件夹。
 2. 在浏览器地址栏打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`）。
 3. 打开右上角的「开发者模式」。
 4. 开了「开发者模式」后，上面会多出一排按钮。点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」），选刚才解压出来的那个文件夹。
@@ -35,7 +35,7 @@ Status: open for the internal beta. The version of the package you downloaded is
 
 这样装的扩展不会自己更新。出新版时：再下载，解压到同一个文件夹（盖掉旧的），回到第 2 步那一页，在扩展的卡片上点一下刷新。
 
-1. Download `keepessence-extension.zip` below and unpack it into a folder you will keep.
+1. Download [keepessence-extension.zip](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip) and unpack it into a folder you will keep.
 2. Open `chrome://extensions` in the address bar (`edge://extensions` in Edge, `brave://extensions` in Brave).
 3. Switch on “Developer mode” at the top right.
 4. Click “Load unpacked” and choose the folder you just unpacked.
@@ -43,8 +43,6 @@ Status: open for the internal beta. The version of the package you downloaded is
 6. Click the puzzle-piece icon in the toolbar and pin “Save to KeepEssence”. From then on, one click saves the page you are on.
 
 An extension installed this way does not update itself. For a new version: download it again, unpack it into the same folder (replacing the old files), go back to the page from step 2 and press the reload button on the extension’s card.
-
-下载 · Download：[`keepessence-extension.zip`](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip)（[最新的发布](https://github.com/KeepEssenceApp/extension/releases/latest) · [latest release](https://github.com/KeepEssenceApp/extension/releases/latest)）
 
 自己构建：
 
