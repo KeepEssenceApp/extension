@@ -118,6 +118,9 @@ test('.releaserc.json runs the check before anything is published, on the file i
     [ASSET],
     'the Release uploads the file the check reads, and only that file',
   );
+  // extension#38: the page lists a file under its `label` when it has one, and under its file name when it has none.
+  // Step 1 tells a person to download `keepessence-extension.zip`, so the item on the page has to be called that.
+  for (const a of github[1].assets) assert.deepEqual(Object.keys(a), ['path'], 'an asset is its path and nothing else: no display name');
 });
 
 /* extension#16, extension#22: the extension is in no store, so the page of every release says how to install the ZIP
