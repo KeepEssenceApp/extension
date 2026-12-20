@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { SAVE_MESSAGES } from '../../src/generated/contract.ts';
-import { langOf, led, sentence, sentenceInstead, toneOf, type Said } from '../../src/lib/messages.ts';
+import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Said } from '../../src/lib/messages.ts';
 import type { Bilingual, SharedRules } from '../../src/lib/types.ts';
 
 const contract = parse(readFileSync(new URL('../../contract/openapi.yaml', import.meta.url), 'utf8'));
@@ -221,4 +221,44 @@ test('a sentence is led only when something is to stand before it (extension#39)
   assert.equal(led({ done: 'x', waiting: 'y', added: 'z' }, 'Not saved.'), 'Not saved.');
   // a save that carries no such part is said as before: a duplicate keeps the core's sentence, a failure says only why
   assert.equal(sentenceInstead(again, 'en', rules, SAVE_MESSAGES, { done: 'x', waiting: 'y' }), 'Already saved. Nothing was added.');
+});
+
+/* extension#44: the core's sentence, said after a colon, ends the sentence it is in: with one full stop, never two.
+   The rule (the table on the ticket, comment 7880968992; the ellipsis from comment 7881262605): a full stop, a
+   question mark, an exclamation mark or an ellipsis at its end is the end it has; without one it gets the full stop
+   of the interface's language. */
+test('a reason that has no full stop gets one, in the language of the interface (extension#44)', () => {
+  assert.equal(closed('请求太多，请稍后再试', 'zh'), '请求太多，请稍后再试。');
+  assert.equal(closed('Too many requests', 'en'), 'Too many requests.');
+  // the mark follows the interface, as the words before the colon do
+  assert.equal(closed('Too many requests', 'zh'), 'Too many requests。');
+  // a bracket or a quotation mark at the end is not an end: the full stop comes after it
+  assert.equal(closed('这段字存不了（编造的原因）', 'zh'), '这段字存不了（编造的原因）。');
+  assert.equal(closed('It says “no”', 'en'), 'It says “no”.');
+});
+
+test('a reason that ends with an ellipsis is left as it is: "……", "…", and three dots (extension#44)', () => {
+  for (const reason of ['还在处理……', '还在处理…', 'Still working…', 'Still working...', '它说「还在处理……」', 'It says “still working…”']) {
+    for (const lang of ['zh', 'en'] as const) assert.equal(closed(reason, lang), reason, `${lang}: ${reason}`);
+  }
+  // an ellipsis in the middle is not the end
+  assert.equal(closed('还在处理……请稍后再试', 'zh'), '还在处理……请稍后再试。');
+  assert.equal(closed('Still working… try again later', 'en'), 'Still working… try again later.');
+});
+
+test('a reason that ends its sentence already is left as it is: never two full stops (extension#44)', () => {
+  const ended = ['这段文字太长了。', '真的要存入吗？', '不行！', 'This text is too long.', 'Is it there?', 'No!', '全角的点．', 'It says “no.”', '它说「不行。」', '（编造的原因。）', 'A made-up reason (really.)', "It says 'no.'", 'It says "no."'];
+  for (const reason of ended) for (const lang of ['zh', 'en'] as const) assert.equal(closed(reason, lang), reason, `${lang}: ${reason}`);
+  // marks of the other language count too: nothing is piled on
+  assert.equal(closed('The uploaded bytes have not arrived.', 'zh'), 'The uploaded bytes have not arrived.');
+  assert.equal(closed('还没有收到上传的文件。', 'en'), '还没有收到上传的文件。');
+});
+
+test('space at the end of a reason is dropped, and no reason stays no reason (extension#44)', () => {
+  assert.equal(closed('Too many requests. \n', 'en'), 'Too many requests.');
+  assert.equal(closed('Too many requests \n', 'en'), 'Too many requests.');
+  assert.equal(closed('  请求太多  ', 'zh'), '  请求太多。', 'only the end: what stands before it is the reason as it is');
+  for (const none of ['', ' ', '\n\t']) assert.equal(closed(none, 'zh'), '', JSON.stringify(none));
+  // what the reason holds is not read as anything: marks of String.replace stay as they are (extension#46)
+  assert.equal(closed('A made-up reason with $& and $$ and $1 in it', 'en'), 'A made-up reason with $& and $$ and $1 in it.');
 });

@@ -18,8 +18,8 @@ import { LIMITS, SAVE_MESSAGES } from './generated/contract.ts';
 import * as api from './lib/api.ts';
 import { imageFrames } from './lib/frames.ts';
 import { fromBase64, prepareImage } from './lib/image.ts';
-import { imageAsLink, isWeb, menuTarget, MENUS, nameOf, pageRequest, selectionOf, type Entry, type MenuInfo } from './lib/items.ts';
-import { langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
+import { imageAsLink, menuTarget, MENUS, nameOf, pageProblem, pageRequest, selectionOf, type Entry, type MenuInfo, type NoSave } from './lib/items.ts';
+import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
 import { enqueue, flush, onDirect, onReplay, type Ended, type Refusal } from './lib/queue.ts';
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
@@ -107,7 +107,9 @@ const fail = (tabId: number | undefined, why: string, server?: string, said?: Sa
 /* ---------------------------------------------------------------- sending one save */
 
 /** `refused`: the answer that ended the attempt (lib/queue.ts says what each one means), and the reason to show
-    if it comes to saying that it was not saved. */
+    if it comes to saying that it was not saved: the core's sentence, closed as a sentence is (lib/messages.ts,
+    `closed`); or, when the answer gave none, this extension's own words for that. extension#44: those words do not
+    show the status; a person can do nothing with the number. */
 type Sent = { kind: 'answered'; result: SaveResult } | ({ kind: 'refused'; reason: string } & Refusal);
 
 const refused = (r: { status: number; code: string; message: string }, at: Refusal['at']): Sent => ({
@@ -115,7 +117,7 @@ const refused = (r: { status: number; code: string; message: string }, at: Refus
   status: r.status,
   code: r.code,
   at,
-  reason: r.message || t('why_status', String(r.status)),
+  reason: closed(r.message, lang()) || t('why_status'),
 });
 
 /** Uploads the image when there is one, then saves the item. Always with the save's own
@@ -128,7 +130,7 @@ async function send(conn: api.Conn, entry: PendingSave): Promise<Sent> {
     if (!ticket.ok) return refused(ticket, 'asset');
     if (ticket.data.status === 'upload') {
       /* the core answered, and what it said cannot be acted on: final, as before (the code is this client's own word) */
-      if (!ticket.data.upload_url) return { kind: 'refused', status: 200, code: 'no_upload_url', at: 'asset', reason: t('why_status', '200') };
+      if (!ticket.data.upload_url) return { kind: 'refused', status: 200, code: 'no_upload_url', at: 'asset', reason: t('why_status') };
       const put = await api.uploadBytes(conn, ticket.data.upload_url, new Blob([fromBase64(img.base64)], { type: img.content_type }), img.content_type);
       if (!put.ok) return refused(put, 'asset');
       const done = await api.completeUpload(conn, ticket.data.asset_id);
@@ -384,13 +386,18 @@ async function selectionIn(tabId: number | undefined, frameId?: number): Promise
   }
 }
 
-/** extension#39. What was pressed on has no address that can be saved (lib/items.ts, `isWeb`: only http and https
-    are): the browser's own pages, a page of an extension, a file on this computer. One sentence of this extension's
-    own says so. Such a page mostly cannot show it either, so it is the mark on the button and a notification. */
-const notWeb = (tabId: number | undefined) => say(tabId, 'failed', t('not_web'));
+/** What was pressed on cannot be saved, said in one sentence of this extension's own (lib/items.ts, `NoSave`).
+    extension#39: the browser's own pages, a page of an extension, a file on this computer have no address that can
+    be saved (only http and https are). Such a page mostly cannot show the sentence either, so it is the mark on the
+    button and a notification.
+    extension#44: a web page whose address is longer than the contract takes, a link that is not a web address, and
+    a link whose web address is too long each say their own sentence, not the one about the browser's own pages.
+    Each reason is the name of its sentence in the locale files. */
+const cannotSave = (tabId: number | undefined, why: NoSave) => say(tabId, 'failed', t(why));
 
 async function pressed(tab: chrome.tabs.Tab | undefined, entry: Entry): Promise<void> {
-  if (!isWeb(tab?.url)) return notWeb(tab?.id);
+  const problem = pageProblem(tab?.url);
+  if (!tab || problem) return cannotSave(tab?.id, problem ?? 'not_web');
   const request = pageRequest(tab, await selectionIn(tab.id), entry);
   if (request) await saveRequest(request, tab.id);
 }
@@ -400,7 +407,7 @@ async function menu(info: MenuInfo & { frameId?: number }, tab: chrome.tabs.Tab 
   const target = menuTarget(info, tab ?? {}, selection);
   if (target.what === 'request') return saveRequest(target.request, tab?.id);
   if (target.what === 'image') return saveImage(target.srcUrl, target.request, tab?.id, info.frameId);
-  if (target.why === 'not_web') return notWeb(tab?.id);
+  if (target.why !== 'nothing') return cannotSave(tab?.id, target.why);
 }
 
 async function menus(): Promise<void> {

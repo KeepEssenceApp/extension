@@ -29,11 +29,11 @@ const T = { timeout: 90000 };
 let backend, site, context, id, options, lang, profile;
 const say = (key) => contract['x-shared-rules'].save_messages[key][lang];
 
-/* the whole sentences, as settled */
+/* the whole sentences, as settled (extension#44: the reason of a full queue ends with its full stop) */
 const WHOLE = {
   offline: { zh: '这一页之前存过了。选中的文字：还没存入，排着队，联网后自动存入。', en: 'This page was already saved. Your selected text: Not saved yet. Queued, and it will be saved when you are back online.' },
   notConnected: { zh: '这一页之前存过了。选中的文字：还没存入，排着队。这个浏览器还没接入，接入后自动存入。', en: 'This page was already saved. Your selected text: Not saved yet, queued. This browser isn’t connected; it’ll be saved once you connect.' },
-  queueFull: { zh: '这一页之前存过了。选中的文字没存入：排着队的太多了，先联网让它们存入', en: 'This page was already saved. Your selected text wasn’t saved: too many are queued; go online so they can be saved' },
+  queueFull: { zh: '这一页之前存过了。选中的文字没存入：排着队的太多了，先联网让它们存入。', en: 'This page was already saved. Your selected text wasn’t saved: too many are queued; go online so they can be saved.' },
 };
 const TEXT_NOT_SAVED = { zh: '这一页之前存过了。选中的文字没存入：$1', en: 'This page was already saved. Your selected text wasn’t saved: $1' };
 /** what is said about the page and that the selected text was not saved, then the reason */

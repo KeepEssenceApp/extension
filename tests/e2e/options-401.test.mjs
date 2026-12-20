@@ -109,7 +109,7 @@ test('the options page, "Disconnect": a 401 is told the way a save tells it, and
     await sleep(500); // whatever the page does with the answer has been done
     const found = { line, view: await view(), credential: (await stored('credential')) === credential ? 'kept' : 'gone', atTheCore: await atTheCore(credential) };
     console.log(`# found, Disconnect answered 401 by ${what}: ${JSON.stringify(found)}`);
-    assert.equal(found.line, await word('opt_disconnect_failed', '401'), 'the line this page has for a request that did not do it');
+    assert.equal(found.line, await word('opt_disconnect_unreachable'), 'the line this page has for a request that did not do it (extension#44: one whole sentence, without the status)');
     assert.equal(found.view, 'connected');
     assert.equal(found.credential, 'kept');
     assert.equal(found.atTheCore, 200, 'the core was never asked, and still knows this browser');

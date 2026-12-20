@@ -360,7 +360,7 @@ test('README.md says what the extension asks the browser for, and the mark on th
 test('README.md says how to connect in the settled words, and what disconnecting does as the options page says it (extension#22)', () => {
   const section = between(readme(), '\n## 接入\n', '\n### 自己架设的 KeepEssence\n');
   assert.ok(section.includes('\n2. 点选项页上的「打开 KeepEssence」，在打开的页面上核对短码，点「允许」。也可以在另一台设备上允许：那台设备要有「管理」权限，在 KeepEssence 的「设置 › 设备」里输入这个短码。\n'));
-  assert.ok(section.includes('「断开」会撤销这个浏览器，马上生效。'));
+  assert.ok(section.includes('「断开」会撤掉这个浏览器，马上生效。'));
   // the options page says the same (extension#17): 「断开」 is its button, and the sentence is the one under it
   const zh = JSON.parse(readFileSync(new URL('../../src/_locales/zh_CN/messages.json', import.meta.url), 'utf8')) as Record<string, { message: string }>;
   const button = zh.opt_disconnect?.message ?? '';
