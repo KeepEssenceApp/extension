@@ -5,7 +5,7 @@ import * as api from './lib/api.ts';
 import { howLines } from './lib/how.ts';
 import { deviceName, serverOrigin } from './lib/items.ts';
 import { langOf } from './lib/messages.ts';
-import { waitsForCore } from './lib/queue.ts';
+import { verdict, waitsForCore } from './lib/queue.ts';
 import { DEFAULT_SERVER, mayReach, originPattern, read, remove, serverAddress, write } from './lib/store.ts';
 import type { DeviceCode } from './lib/types.ts';
 
@@ -47,6 +47,10 @@ function codeState(text: string, opts: { off?: boolean; again?: boolean; danger?
     be reached" when nothing came back, or when a 2xx came back that is not the core's answer (extension#29: the
     number of such a status would say that all went well). */
 const why = (r: { status: number; message: string }): string => r.message || (r.status >= 300 ? String(r.status) : t('opt_unreachable'));
+
+/** Whether an answer says that the core no longer knows this browser. It is told the way a save tells it, by the
+    same function (lib/queue.ts, `verdict`; its `at` only tells a 409 apart and plays no part here). */
+const revoked = (r: { status: number; code: string }): boolean => verdict({ status: r.status, code: r.code, at: 'save' }) === 'unauthorized';
 
 async function startConnecting(): Promise<void> {
   const mine = ++attempt;
@@ -130,7 +134,7 @@ $('disconnect').addEventListener('click', async () => {
   const { credential } = await read('credential');
   const r = await api.revokeThisDevice({ server, lang, credential });
   button.disabled = false;
-  if (r.ok || r.status === 401) {
+  if (r.ok || revoked(r)) {
     await remove('credential', 'device'); // revoked (or it already was): the core no longer knows this browser
     return;
   }
@@ -198,7 +202,7 @@ async function init(): Promise<void> {
     const me = await api.getThisDevice({ server, lang, credential: stored.credential });
     if (me.ok && me.data.device.name !== stored.device?.name) {
       await write({ device: { id: me.data.device.id, name: me.data.device.name } }); // renamed on the devices page
-    } else if (!me.ok && me.status === 401) {
+    } else if (!me.ok && revoked(me)) {
       await remove('credential', 'device'); // revoked on the devices page
     }
     return;
