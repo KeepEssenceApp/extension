@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { SAVE_MESSAGES } from '../../src/generated/contract.ts';
-import { closed, led, sentence, sentenceInstead, type Said } from '../../src/lib/messages.ts';
+import { closed, led, sentence, sentenceInstead, withReason, type Said } from '../../src/lib/messages.ts';
 
 // A6 (Cheney, 2026-11-26): the user is not told that tags exist. Nothing the extension shows
 // (its name, its menus, its options page, its notifications, the sentences of saving) says 标签 or "tag".
@@ -467,7 +467,7 @@ test('every reason of this extension\'s own makes a whole sentence after "Not sa
   }
   /* the status is not handed to the sentence any more, in neither of the two places that say it */
   const background = read('background.ts');
-  assert.ok(background.includes("reason: closed(r.message, lang()) || t('why_status'),"));
+  assert.ok(background.includes("reason: closed(r.message) || t('why_status'),"));
   assert.ok(background.includes("code: 'no_upload_url', at: 'asset', reason: t('why_status') };"));
   assert.ok(!/t\('why_status',/.test(background) && !background.includes('String(r.status)'));
 });
@@ -510,15 +510,142 @@ test('the options page: "not disconnected" and "no code" are whole sentences tha
     /* as the browser's own getMessage does for these entries: "$1" is where the one substitution goes */
     const t = (key: string, sub: string) => (messages[key]?.message ?? key).split('$1').join(sub);
     for (const [reason, disconnect, code] of CORE_SAID[locale]) {
-      assert.equal(t('opt_disconnect_failed', closed(reason, lang)), disconnect, `${locale}: ${reason}`);
-      assert.equal(t('opt_code_failed', closed(reason, lang)), code, `${locale}: ${reason}`);
+      assert.equal(t('opt_disconnect_failed', closed(reason)), disconnect, `${locale}: ${reason}`);
+      assert.equal(t('opt_code_failed', closed(reason)), code, `${locale}: ${reason}`);
       for (const s of [disconnect, code]) assert.ok(endsOnce(s) && !/。。|\.\.|。\.|\.。/.test(s), s);
     }
   }
   /* the page says them so: the core's reason closed, else the whole sentence; the status of the answer is not read */
   const options = read('options.ts');
-  assert.ok(options.includes('const coreSaid = (r: { message: string }): string => closed(r.message, lang);'));
+  assert.ok(options.includes('const coreSaid = (r: { message: string }): string => closed(r.message);'));
   assert.ok(options.includes("codeState(reason ? t('opt_code_failed', reason) : t('opt_code_unreachable'), { again: true, danger: true });"));
-  assert.ok(options.includes("show($('disconnect-error'), reason ? t('opt_disconnect_failed', reason) : t('opt_disconnect_unreachable'));"));
+  assert.ok(options.includes("show($('disconnect-error'), reason ? withReason((said) => t('opt_disconnect_failed', said), reason) : t('opt_disconnect_unreachable'));"));
   assert.ok(!options.includes('String(r.status)') && !options.includes('opt_unreachable'), 'no status is turned into words');
+});
+
+/* extension#56: the core's reason and the interface are not always in one language (the reason follows the account,
+   the words follow the browser). The full stop and the space after the reason are then told by the reason itself.
+   The whole sentences of the first six cases are the user-experience review's, word for word: the table in
+   extension#44 comment 7883862738 (its four rows), and the four sentences about an ellipsis in extension#56 comment
+   7883907829. The cases after them hold what the review settled in extension#56 comment 7884364468 ("。" when the
+   reason holds a Chinese character anywhere; a closing quotation mark as an ellipsis is), in sentences made here by
+   that rule. Each is made the way the extension makes it: the locale's own words, the reason closed
+   (lib/messages.ts, `closed`), and for "Not disconnected" put in with `withReason`, as src/options.ts does. The
+   reasons are made up. */
+const wordsOf = (locale: 'zh_CN' | 'en') => {
+  const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+  /* as the browser's own getMessage does for these entries: "$1" is where the one substitution goes */
+  const t = (key: string, sub: string) => (messages[key]?.message ?? key).split('$1').join(sub);
+  return {
+    notDisconnected: (reason: string) => withReason((said) => t('opt_disconnect_failed', said), closed(reason)),
+    noCode: (reason: string) => t('opt_code_failed', closed(reason)),
+    notSaved: (reason: string) => sentence({ type: 'failed', reason: closed(reason) }, locale === 'en' ? 'en' : 'zh', undefined, SAVE_MESSAGES),
+  };
+};
+
+test('the table, row 1: a Chinese reason without a full stop, in the English interface, gets "。" and no space after it (extension#56)', () => {
+  assert.equal(wordsOf('en').notDisconnected('请求太多，请稍后再试'), 'Not disconnected: 请求太多，请稍后再试。This browser is still connected.');
+});
+
+test('the table, row 2: a Chinese reason that has its full stop, in the English interface, gets no space after it (extension#56)', () => {
+  assert.equal(wordsOf('en').notDisconnected('请求太多，请稍后再试。'), 'Not disconnected: 请求太多，请稍后再试。This browser is still connected.');
+});
+
+test('the table, row 3: an English reason, in the Chinese interface, gets "." and one space after it (extension#56)', () => {
+  assert.equal(wordsOf('zh_CN').notDisconnected('Too many requests.'), '没断开：Too many requests. 这个浏览器还接入着。');
+  assert.equal(wordsOf('zh_CN').notDisconnected('Too many requests'), '没断开：Too many requests. 这个浏览器还接入着。');
+});
+
+test('the table, row 4: a reason that ends with a colon loses it and gets its full stop, in both interfaces (extension#56)', () => {
+  assert.equal(wordsOf('en').noCode('The core says:'), 'No code: The core says.');
+  assert.equal(wordsOf('zh_CN').noCode('The core says:'), '没取到短码：The core says.');
+});
+
+test('a reason that ends with an ellipsis after a Chinese character, "…" or "……": no full stop, and no space after it, in both interfaces (extension#56)', () => {
+  assert.equal(wordsOf('zh_CN').notDisconnected('还在处理…'), '没断开：还在处理…这个浏览器还接入着。');
+  assert.equal(wordsOf('en').notDisconnected('还在处理……'), 'Not disconnected: 还在处理……This browser is still connected.');
+});
+
+test('a reason that ends with an ellipsis after an English word, "…" or "...": no full stop, and one space after it, in both interfaces (extension#56)', () => {
+  assert.equal(wordsOf('en').notDisconnected('Still working…'), 'Not disconnected: Still working… This browser is still connected.');
+  assert.equal(wordsOf('zh_CN').notDisconnected('Still working...'), '没断开：Still working... 这个浏览器还接入着。');
+});
+
+test('"Not saved:" and "No code:" end with the reason: its own full stop, no space to think of, and none added after an ellipsis (extension#56)', () => {
+  assert.equal(wordsOf('en').notSaved('请求太多，请稍后再试'), 'Not saved: 请求太多，请稍后再试。');
+  assert.equal(wordsOf('zh_CN').notSaved('Too many requests'), '没存入：Too many requests.');
+  assert.equal(wordsOf('en').noCode('请求太多，请稍后再试'), 'No code: 请求太多，请稍后再试。');
+  assert.equal(wordsOf('zh_CN').noCode('Too many requests'), '没取到短码：Too many requests.');
+  assert.equal(wordsOf('en').notSaved('还在处理…'), 'Not saved: 还在处理…');
+  assert.equal(wordsOf('zh_CN').noCode('Still working...'), '没取到短码：Still working...');
+});
+
+test('a Chinese reason that ends with an English word, a number or a bracket of half width is a Chinese sentence: "。", and no space after it; in the Chinese interface it is what it was (extension#56)', () => {
+  /* the review's own example, 7884364468: 文件不能超过 20 MB gets 。, as before this ticket in the Chinese interface */
+  assert.equal(wordsOf('zh_CN').notSaved('文件不能超过 20 MB'), '没存入：文件不能超过 20 MB。');
+  assert.equal(wordsOf('zh_CN').notDisconnected('文件不能超过 20 MB'), '没断开：文件不能超过 20 MB。这个浏览器还接入着。');
+  assert.equal(wordsOf('zh_CN').noCode('请求太多 (429)'), '没取到短码：请求太多 (429)。');
+  assert.equal(wordsOf('zh_CN').notDisconnected('请求太多，上限是 100'), '没断开：请求太多，上限是 100。这个浏览器还接入着。');
+  /* and the same reason under the English interface */
+  assert.equal(wordsOf('en').notSaved('文件不能超过 20 MB'), 'Not saved: 文件不能超过 20 MB。');
+  assert.equal(wordsOf('en').notDisconnected('文件不能超过 20 MB'), 'Not disconnected: 文件不能超过 20 MB。This browser is still connected.');
+});
+
+test('an English reason that holds a Chinese character gets "。" too, and no space after it, in both interfaces (extension#56)', () => {
+  assert.equal(wordsOf('en').notSaved('The title “编造的标题” is too long'), 'Not saved: The title “编造的标题” is too long。');
+  assert.equal(wordsOf('en').notDisconnected('The title “编造的标题” is too long'), 'Not disconnected: The title “编造的标题” is too long。This browser is still connected.');
+  assert.equal(wordsOf('zh_CN').noCode('The title “编造的标题” is too long'), '没取到短码：The title “编造的标题” is too long。');
+});
+
+test('a reason that ends with a closing quotation mark after what ends its sentence: nothing is added, and the space after it is told by what stands before the mark (extension#56)', () => {
+  assert.equal(wordsOf('zh_CN').notSaved('他说“不行。”'), '没存入：他说“不行。”');
+  assert.equal(wordsOf('zh_CN').notDisconnected('他说“不行。”'), '没断开：他说“不行。”这个浏览器还接入着。');
+  assert.equal(wordsOf('en').notDisconnected('他说“不行。”'), 'Not disconnected: 他说“不行。”This browser is still connected.');
+  assert.equal(wordsOf('en').notDisconnected('It says “no.”'), 'Not disconnected: It says “no.” This browser is still connected.');
+  assert.equal(wordsOf('zh_CN').notDisconnected('It says “no.”'), '没断开：It says “no.” 这个浏览器还接入着。');
+});
+
+test('a reason that ends with a closing quotation mark after what does not end its sentence: the full stop comes after the mark (extension#56)', () => {
+  assert.equal(wordsOf('zh_CN').notSaved('他说“不行”'), '没存入：他说“不行”。');
+  assert.equal(wordsOf('zh_CN').notDisconnected('他说“不行”'), '没断开：他说“不行”。这个浏览器还接入着。');
+  assert.equal(wordsOf('en').notDisconnected('他说“不行”'), 'Not disconnected: 他说“不行”。This browser is still connected.');
+  assert.equal(wordsOf('en').notSaved('It says “no”'), 'Not saved: It says “no”.');
+  assert.equal(wordsOf('en').notDisconnected('It says “no”'), 'Not disconnected: It says “no”. This browser is still connected.');
+  assert.equal(wordsOf('zh_CN').notDisconnected('It says “no”'), '没断开：It says “no”. 这个浏览器还接入着。');
+});
+
+test('a reason in the language of the interface: every sentence is what it was before extension#56, also as the options page now puts the reason in (extension#56)', () => {
+  /* the whole sentences of extension#44, as they stood before this ticket (CORE_SAID above; tests/e2e/says-its-own-reason.test.mjs) */
+  for (const locale of ['zh_CN', 'en'] as const) {
+    for (const [reason, disconnect, code] of CORE_SAID[locale]) {
+      assert.equal(wordsOf(locale).notDisconnected(reason), disconnect, `${locale}: ${reason}`);
+      assert.equal(wordsOf(locale).noCode(reason), code, `${locale}: ${reason}`);
+    }
+  }
+  assert.equal(wordsOf('zh_CN').notSaved('请求太多，请稍后再试'), '没存入：请求太多，请稍后再试。');
+  assert.equal(wordsOf('en').notSaved('Too many requests'), 'Not saved: Too many requests.');
+  assert.equal(wordsOf('zh_CN').notSaved('这一条真的要存入吗？'), '没存入：这一条真的要存入吗？');
+  assert.equal(wordsOf('en').notSaved('Is this one really meant to be saved?'), 'Not saved: Is this one really meant to be saved?');
+  /* the three places are handed the reason by one function, and nothing of the interface's language with it */
+  assert.ok(read('background.ts').includes("reason: closed(r.message) || t('why_status'),"));
+  assert.ok(read('options.ts').includes('const coreSaid = (r: { message: string }): string => closed(r.message);'));
+  assert.ok(!/closed\([^)]*lang/.test(read('background.ts') + read('options.ts')), 'the rule is not handed the language of the interface');
+});
+
+/* extension#56, the review's answer in comment 7884600861: a reason in the language of the interface that ends in the
+   other width goes by the rule of the space, by its letter, and no exception is made for the same language. A Chinese
+   reason that ends with a full stop of half width, or with an English word and an ellipsis, gets one space after it
+   in the Chinese interface ("多一个空格算对"): before this ticket it had none. The other way round, an English reason
+   that ends with a full stop of full width gets no space in the English interface: before, it had one. One case
+   each, so that a failure says which sentence it is. The reasons are made up. */
+test('a Chinese reason that ends with a full stop of half width, in the Chinese interface: one space after it, by the rule of the space (extension#56)', () => {
+  assert.equal(wordsOf('zh_CN').notDisconnected('文件不能超过 20 MB.'), '没断开：文件不能超过 20 MB. 这个浏览器还接入着。');
+});
+
+test('a Chinese reason that ends with an English word and an ellipsis, in the Chinese interface: one space after it, by the rule of the space (extension#56)', () => {
+  assert.equal(wordsOf('zh_CN').notDisconnected('文件不能超过 20 MB…'), '没断开：文件不能超过 20 MB… 这个浏览器还接入着。');
+});
+
+test('an English reason that ends with a full stop of full width, in the English interface: no space after it, by the letter of the rule (extension#56)', () => {
+  assert.equal(wordsOf('en').notDisconnected('Too many requests。'), 'Not disconnected: Too many requests。This browser is still connected.');
 });

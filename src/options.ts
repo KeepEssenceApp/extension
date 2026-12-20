@@ -4,7 +4,7 @@
 import * as api from './lib/api.ts';
 import { howLines } from './lib/how.ts';
 import { deviceName, serverOrigin } from './lib/items.ts';
-import { closed, langOf } from './lib/messages.ts';
+import { closed, langOf, withReason } from './lib/messages.ts';
 import { verdict, waitsForCore } from './lib/queue.ts';
 import { DEFAULT_SERVER, mayReach, originPattern, read, remove, serverAddress, write } from './lib/store.ts';
 import type { DeviceCode } from './lib/types.ts';
@@ -48,7 +48,7 @@ function codeState(text: string, opts: { off?: boolean; again?: boolean; danger?
     core's, whatever its status. The line is then this page's own whole sentence, which says that KeepEssence cannot
     be reached right now and what to do. extension#44: the status is never shown (extension#29 had already taken the
     number of a 2xx out: it would say that all went well). */
-const coreSaid = (r: { message: string }): string => closed(r.message, lang);
+const coreSaid = (r: { message: string }): string => closed(r.message);
 
 /** Whether an answer says that the core no longer knows this browser. It is told the way a save tells it, by the
     same function (lib/queue.ts, `verdict`; its `at` only tells a 409 apart and plays no part here). */
@@ -144,7 +144,7 @@ $('disconnect').addEventListener('click', async () => {
   /* extension#44. It was not done, and the page stays as it is. Said with the core's reason, and that this browser
      is still connected; or, without one, as one whole sentence that also says to press "Disconnect" again. */
   const reason = coreSaid(r);
-  show($('disconnect-error'), reason ? t('opt_disconnect_failed', reason) : t('opt_disconnect_unreachable'));
+  show($('disconnect-error'), reason ? withReason((said) => t('opt_disconnect_failed', said), reason) : t('opt_disconnect_unreachable'));
 });
 
 /* ---------------------------------------------------------------- the address */

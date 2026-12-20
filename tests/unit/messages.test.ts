@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { SAVE_MESSAGES } from '../../src/generated/contract.ts';
-import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Said } from '../../src/lib/messages.ts';
+import { closed, gapAfter, langOf, led, sentence, sentenceInstead, toneOf, withReason, type Said } from '../../src/lib/messages.ts';
 import type { Bilingual, SharedRules } from '../../src/lib/types.ts';
 
 const contract = parse(readFileSync(new URL('../../contract/openapi.yaml', import.meta.url), 'utf8'));
@@ -225,40 +225,113 @@ test('a sentence is led only when something is to stand before it (extension#39)
 
 /* extension#44: the core's sentence, said after a colon, ends the sentence it is in: with one full stop, never two.
    The rule (the table on the ticket, comment 7880968992; the ellipsis from comment 7881262605): a full stop, a
-   question mark, an exclamation mark or an ellipsis at its end is the end it has; without one it gets the full stop
-   of the interface's language. */
-test('a reason that has no full stop gets one, in the language of the interface (extension#44)', () => {
-  assert.equal(closed('请求太多，请稍后再试', 'zh'), '请求太多，请稍后再试。');
-  assert.equal(closed('Too many requests', 'en'), 'Too many requests.');
-  // the mark follows the interface, as the words before the colon do
-  assert.equal(closed('Too many requests', 'zh'), 'Too many requests。');
+   question mark, an exclamation mark or an ellipsis at its end is the end it has; without one it gets a full stop.
+   extension#56 (extension#44 comment 7883862738, extension#56 comments 7883907829 and 7884364468): which full stop
+   is told by the reason itself ("。" when it holds a Chinese character, "." when it holds none), and no longer by
+   the language of the interface, which `closed` is not given any more. */
+test('a reason that has no full stop gets one, told by the reason itself (extension#44, extension#56)', () => {
+  assert.equal(closed('请求太多，请稍后再试'), '请求太多，请稍后再试。');
+  assert.equal(closed('Too many requests'), 'Too many requests.');
+  // the mark follows the reason, whatever the interface: in the Chinese one this used to get "。" (extension#56)
+  assert.equal(closed('Too many requests'), 'Too many requests.');
   // a bracket or a quotation mark at the end is not an end: the full stop comes after it
-  assert.equal(closed('这段字存不了（编造的原因）', 'zh'), '这段字存不了（编造的原因）。');
-  assert.equal(closed('It says “no”', 'en'), 'It says “no”.');
+  assert.equal(closed('这段字存不了（编造的原因）'), '这段字存不了（编造的原因）。');
+  assert.equal(closed('It says “no”'), 'It says “no”.');
 });
 
 test('a reason that ends with an ellipsis is left as it is: "……", "…", and three dots (extension#44)', () => {
   for (const reason of ['还在处理……', '还在处理…', 'Still working…', 'Still working...', '它说「还在处理……」', 'It says “still working…”']) {
-    for (const lang of ['zh', 'en'] as const) assert.equal(closed(reason, lang), reason, `${lang}: ${reason}`);
+    assert.equal(closed(reason), reason, reason);
   }
   // an ellipsis in the middle is not the end
-  assert.equal(closed('还在处理……请稍后再试', 'zh'), '还在处理……请稍后再试。');
-  assert.equal(closed('Still working… try again later', 'en'), 'Still working… try again later.');
+  assert.equal(closed('还在处理……请稍后再试'), '还在处理……请稍后再试。');
+  assert.equal(closed('Still working… try again later'), 'Still working… try again later.');
 });
 
 test('a reason that ends its sentence already is left as it is: never two full stops (extension#44)', () => {
   const ended = ['这段文字太长了。', '真的要存入吗？', '不行！', 'This text is too long.', 'Is it there?', 'No!', '全角的点．', 'It says “no.”', '它说「不行。」', '（编造的原因。）', 'A made-up reason (really.)', "It says 'no.'", 'It says "no."'];
-  for (const reason of ended) for (const lang of ['zh', 'en'] as const) assert.equal(closed(reason, lang), reason, `${lang}: ${reason}`);
+  for (const reason of ended) assert.equal(closed(reason), reason, reason);
   // marks of the other language count too: nothing is piled on
-  assert.equal(closed('The uploaded bytes have not arrived.', 'zh'), 'The uploaded bytes have not arrived.');
-  assert.equal(closed('还没有收到上传的文件。', 'en'), '还没有收到上传的文件。');
+  assert.equal(closed('The uploaded bytes have not arrived.'), 'The uploaded bytes have not arrived.');
+  assert.equal(closed('还没有收到上传的文件。'), '还没有收到上传的文件。');
 });
 
 test('space at the end of a reason is dropped, and no reason stays no reason (extension#44)', () => {
-  assert.equal(closed('Too many requests. \n', 'en'), 'Too many requests.');
-  assert.equal(closed('Too many requests \n', 'en'), 'Too many requests.');
-  assert.equal(closed('  请求太多  ', 'zh'), '  请求太多。', 'only the end: what stands before it is the reason as it is');
-  for (const none of ['', ' ', '\n\t']) assert.equal(closed(none, 'zh'), '', JSON.stringify(none));
+  assert.equal(closed('Too many requests. \n'), 'Too many requests.');
+  assert.equal(closed('Too many requests \n'), 'Too many requests.');
+  assert.equal(closed('  请求太多  '), '  请求太多。', 'only the end: what stands before it is the reason as it is');
+  for (const none of ['', ' ', '\n\t']) assert.equal(closed(none), '', JSON.stringify(none));
   // what the reason holds is not read as anything: marks of String.replace stay as they are (extension#46)
-  assert.equal(closed('A made-up reason with $& and $$ and $1 in it', 'en'), 'A made-up reason with $& and $$ and $1 in it.');
+  assert.equal(closed('A made-up reason with $& and $$ and $1 in it'), 'A made-up reason with $& and $$ and $1 in it.');
+});
+
+/* extension#56 (the user-experience review: extension#44 comment 7883862738, extension#56 comments 7883907829 and
+   7884364468). The core's reason comes in the language of the account and the words around it in the language of
+   the browser. So the full stop a reason gets, and whether a space follows it, are told by the reason itself, never
+   by the interface. Everything here is made up. */
+test('which full stop a reason gets: "。" when it holds a Chinese character anywhere, "." when it holds none (extension#56)', () => {
+  assert.equal(closed('请求太多，请稍后再试'), '请求太多，请稍后再试。');
+  assert.equal(closed('Too many requests'), 'Too many requests.');
+  // a Chinese sentence that ends with an English word, a number or a bracket of half width is a Chinese sentence
+  assert.equal(closed('文件不能超过 20 MB'), '文件不能超过 20 MB。');
+  assert.equal(closed('请求太多，上限是 100'), '请求太多，上限是 100。');
+  assert.equal(closed('请求太多 (429)'), '请求太多 (429)。');
+  assert.equal(closed('请重新登录 KeepEssence'), '请重新登录 KeepEssence。');
+  // an English reason that holds a Chinese character (a title, say) gets "。" too: no rule of its own for that
+  assert.equal(closed('The title “编造的标题” is too long'), 'The title “编造的标题” is too long。');
+  // no Chinese character at all: ".", also after a mark of full width
+  assert.equal(closed('A made-up reason (really)'), 'A made-up reason (really).');
+  assert.equal(closed('A made-up reason（really）'), 'A made-up reason（really）.');
+  // the function is handed the reason and nothing else: there is no language of the interface for it to follow
+  assert.equal(closed.length, 1);
+});
+
+test('a reason that ends with a closing quotation mark or bracket: nothing is added when what stands before it ends the sentence, else the full stop comes after it (extension#56)', () => {
+  // what stands before the mark is a full stop, a question mark, an exclamation mark or an ellipsis: left as it is
+  for (const ended of ['他说“不行。”', '它说「还在处理……」', '他问‘真的吗？’', '它说『不行！』', 'It says “no.”', 'It says ‘still working…’']) assert.equal(closed(ended), ended, ended);
+  // it is not: the full stop of the rule, after the mark
+  assert.equal(closed('他说“不行”'), '他说“不行”。');
+  assert.equal(closed('它说「不行」'), '它说「不行」。');
+  assert.equal(closed('它说『不行』'), '它说『不行』。');
+  assert.equal(closed('他说‘不行’'), '他说‘不行’。');
+  assert.equal(closed('It says “no”'), 'It says “no”.');
+  assert.equal(closed('It says ‘no’'), 'It says ‘no’.');
+});
+
+test('a colon, a comma, a semicolon or "、" at the end of a reason is taken away before the full stop, in either width (extension#56)', () => {
+  assert.equal(closed('The core says:'), 'The core says.');
+  assert.equal(closed('核心说：'), '核心说。');
+  for (const mark of [':', '：', ',', '，', ';', '；', '、']) {
+    assert.equal(closed(`A made-up reason${mark}`), 'A made-up reason.', mark);
+    assert.equal(closed(`编造的原因${mark}`), '编造的原因。', mark);
+    assert.equal(closed(`A made-up reason ${mark} \n`), 'A made-up reason.', `with space around ${mark}`);
+  }
+  // nothing but such marks is no reason
+  for (const none of [':', '：', ' , ', '、；']) assert.equal(closed(none), '', JSON.stringify(none));
+  // in the middle they stay; and what already ends the sentence before one is the end: no second full stop
+  assert.equal(closed('The core says: no'), 'The core says: no.');
+  assert.equal(closed('Is it there?:'), 'Is it there?');
+});
+
+test('between a closed reason and the sentence after it: nothing after full width, one space after half width; after an ellipsis the character before it tells (extension#56)', () => {
+  const nothing = ['请求太多，请稍后再试。', '真的要存入吗？', '不行！', '全角的点．', '还在处理…', '还在处理……', '还在处理...', '它说「不行。」', '（编造的原因。）', '他说“不行。”', '文件不能超过 20 MB。', '他说“不行”。'];
+  const oneSpace = ['Too many requests.', 'Is it there?', 'No!', 'Still working…', 'Still working……', 'Still working...', 'It says “no.”', 'A made-up reason (really.)', 'It says "no."'];
+  for (const reason of nothing) assert.equal(gapAfter(reason), '', reason);
+  for (const reason of oneSpace) assert.equal(gapAfter(reason), ' ', reason);
+});
+
+test('a sentence that goes on after the reason: the space between them is the reason\'s, whatever the words around it have there (extension#56)', () => {
+  const english = (reason: string) => `Not done: ${reason} It is still there.`; // made-up words that have a space after the reason
+  const chinese = (reason: string) => `没做成：${reason}它还在。`; // made-up words that have none
+  assert.equal(withReason(english, 'Too many requests.'), 'Not done: Too many requests. It is still there.');
+  assert.equal(withReason(english, '请求太多。'), 'Not done: 请求太多。It is still there.');
+  assert.equal(withReason(chinese, '请求太多。'), '没做成：请求太多。它还在。');
+  assert.equal(withReason(chinese, 'Too many requests.'), '没做成：Too many requests. 它还在。');
+  // a sentence that ends with the reason is what its words make
+  assert.equal(withReason((reason) => `No code: ${reason}`, 'Too many requests.'), 'No code: Too many requests.');
+  assert.equal(withReason((reason) => `没取到短码：${reason}`, 'Too many requests.'), '没取到短码：Too many requests.');
+  // the reason goes in as it is: marks of String.replace stay as they are (extension#46)
+  assert.equal(withReason(english, 'A made-up reason with $& and $$ and $1 in it.'), 'Not done: A made-up reason with $& and $$ and $1 in it. It is still there.');
+  // words that hold no reason are said as they are
+  assert.equal(withReason(() => 'Nothing of a reason here.', 'Too many requests.'), 'Nothing of a reason here.');
 });
