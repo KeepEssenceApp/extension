@@ -37,7 +37,9 @@ export function sentence(o: Outcome, lang: Lang, rules: SharedRules | undefined,
     case 'queued':
       return pick('queued_offline', lang, rules, fallback);
     case 'failed':
-      return pick('failed', lang, rules, fallback).replace('{reason}', o.reason);
+      /* The reason goes in as it is. Given as a string, `replace` would read "$&", "$$", "$'" and "$`" in it as marks
+         of its own; given as a function, it reads nothing (extension#46). */
+      return pick('failed', lang, rules, fallback).replace('{reason}', () => o.reason);
     case 'ask':
       return pick('secret_like_question', lang, rules, fallback);
   }
