@@ -145,3 +145,10 @@ test('a save without a title is named by the host of its address; with neither, 
   assert.equal(nameOf({ kind: 'text', text: 'made-up words' }), '');
   assert.equal(nameOf({ kind: 'text', text: 'made-up words', url: 'not an address' }), '');
 });
+
+/* extension#50: where a long title is cut may fall right after a space. */
+test('a title that is cut right after a space is named without that space in front of "…" (extension#50)', () => {
+  const title = 'Seven ways to make a schedule idempotent, and when each of them fails';
+  assert.equal([...title].slice(0, 30).join(''), 'Seven ways to make a schedule ', 'the first 30 characters end with a space');
+  assert.equal(nameOf({ kind: 'link', url: tab.url, title }), 'Seven ways to make a schedule…');
+});
