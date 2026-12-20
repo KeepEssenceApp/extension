@@ -45,6 +45,19 @@ export function sentence(o: Outcome, lang: Lang, rules: SharedRules | undefined,
   }
 }
 
+/** extension#44. What is said after a colon ("Not saved: …", "Not disconnected: …", "No code: …") ends its sentence,
+    so it ends with a full stop, and never with two. This extension's own reasons carry theirs in the locale files.
+    The core's sentence is not this extension's to write: it is closed here when it comes without one. A full stop,
+    a question mark or an exclamation mark at its end, of either width, or an ellipsis ("…", "……"), is the end it
+    already has, and stays so with closing brackets or quotation marks after it; anything else gets the full stop
+    of the interface's language (the user-experience review, on the ticket). Space at its end is dropped, so that
+    what is said after it is one space away where the language has one. */
+const ENDED = /[。．.！!？?…][)\]）】」』”’"']*$/;
+export function closed(reason: string, lang: Lang): string {
+  const text = reason.trimEnd();
+  return !text || ENDED.test(text) ? text : `${text}${lang === 'zh' ? '。' : '.'}`;
+}
+
 export function toneOf(o: Outcome): Tone {
   if (o.type === 'answered') return o.result.status === 'duplicate' ? 'duplicate' : 'saved';
   return o.type;

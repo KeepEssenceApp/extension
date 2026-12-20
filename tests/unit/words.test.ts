@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { SAVE_MESSAGES } from '../../src/generated/contract.ts';
-import { led, sentence, sentenceInstead, type Said } from '../../src/lib/messages.ts';
+import { closed, led, sentence, sentenceInstead, type Said } from '../../src/lib/messages.ts';
 
 // A6 (Cheney, 2026-11-26): the user is not told that tags exist. Nothing the extension shows
 // (its name, its menus, its options page, its notifications, the sentences of saving) says 标签 or "tag".
@@ -48,10 +48,12 @@ test('the sentences of saving do not mention tags (A6)', () => {
 // "$1" count: one character changed here is a change of wording, and that needs a new ruling, not an edit.
 // The Chinese `opt_code_say` names the permission as the web app's Devices page does: 「管理」 (web src/i18n/zh.ts,
 // "tier.manage"); if the web app renames it, this sentence follows.
-// `opt_disconnect` and `opt_disconnect_failed` were looked at in the same review and stay as they are.
+// `opt_disconnect` was looked at in the same review and stays as it is.
+// extension#44 (the user-experience review, comment 7881016136): `why_status` no longer shows the status and says what
+// to do next; `opt_disconnect_failed` says after the core's reason that this browser is still connected.
 const SETTLED: Record<string, { zh_CN: string; en: string }> = {
   opt_connected_hint: {
-    zh_CN: '在 KeepEssence 的「设置 › 设备」里可以改名和撤销。',
+    zh_CN: '在 KeepEssence 的「设置 › 设备」里可以改名和撤掉。',
     en: 'Rename or revoke it in KeepEssence under Settings › Devices.',
   },
   not_connected: {
@@ -59,12 +61,12 @@ const SETTLED: Record<string, { zh_CN: string; en: string }> = {
     en: 'Not saved yet, queued. This browser isn’t connected; it’ll be saved once you connect.',
   },
   opt_disconnect_hint: {
-    zh_CN: '断开会撤销这个浏览器，马上生效。',
+    zh_CN: '断开会撤掉这个浏览器，马上生效。',
     en: 'Disconnecting revokes this browser. It takes effect at once.',
   },
   why_status: {
-    zh_CN: 'KeepEssence 那边出了点问题（$1）',
-    en: 'something went wrong at KeepEssence ($1)',
+    zh_CN: 'KeepEssence 那边出了点问题，过一会儿再试。',
+    en: 'something went wrong at KeepEssence. Try again in a moment.',
   },
   opt_code_say: {
     zh_CN: '在一台有「管理」权限的设备上打开 KeepEssence，核对这个短码，点「允许」。',
@@ -75,7 +77,7 @@ const SETTLED: Record<string, { zh_CN: string; en: string }> = {
     en: 'Connected. This browser is called “$1”. Its permission is Save only: it cannot see anything you saved.',
   },
   opt_disconnect: { zh_CN: '断开', en: 'Disconnect' },
-  opt_disconnect_failed: { zh_CN: '没断开：$1', en: 'Not disconnected: $1' },
+  opt_disconnect_failed: { zh_CN: '没断开：$1这个浏览器还接入着。', en: 'Not disconnected: $1 This browser is still connected.' },
 };
 
 test('the settled sentences are in both locale files word for word (extension#17)', () => {
@@ -216,8 +218,8 @@ const JOINED = {
     busy: '这一页之前存过了。选中的文字：还没存入，排着队。KeepEssence 那边这会儿有点忙，好了就自动存入，不用再点。',
     notCore: '这一页之前存过了。选中的文字：还没存入，排着队。现在连不上 KeepEssence，连上后自动存入，不用再点。',
     notConnected: '这一页之前存过了。选中的文字：还没存入，排着队。这个浏览器还没接入，接入后自动存入。',
-    queueFull: '这一页之前存过了。选中的文字没存入：排着队的太多了，先联网让它们存入',
-    status: '这一页之前存过了。选中的文字没存入：KeepEssence 那边出了点问题（500）',
+    queueFull: '这一页之前存过了。选中的文字没存入：排着队的太多了，先联网让它们存入。',
+    status: '这一页之前存过了。选中的文字没存入：KeepEssence 那边出了点问题，过一会儿再试。',
     coreReason: '这一页之前存过了。选中的文字没存入：这段文字太长了。',
   },
   en: {
@@ -225,8 +227,8 @@ const JOINED = {
     busy: 'This page was already saved. Your selected text: Not saved yet, queued. KeepEssence is busy right now; it’ll be saved automatically as soon as it can. No need to press again.',
     notCore: 'This page was already saved. Your selected text: Not saved yet, queued. KeepEssence can’t be reached right now; it’ll be saved automatically once it can. No need to press again.',
     notConnected: 'This page was already saved. Your selected text: Not saved yet, queued. This browser isn’t connected; it’ll be saved once you connect.',
-    queueFull: 'This page was already saved. Your selected text wasn’t saved: too many are queued; go online so they can be saved',
-    status: 'This page was already saved. Your selected text wasn’t saved: something went wrong at KeepEssence (500)',
+    queueFull: 'This page was already saved. Your selected text wasn’t saved: too many are queued; go online so they can be saved.',
+    status: 'This page was already saved. Your selected text wasn’t saved: something went wrong at KeepEssence. Try again in a moment.',
     coreReason: 'This page was already saved. Your selected text wasn’t saved: This text is too long.',
   },
 };
@@ -244,7 +246,7 @@ test('a selection on a page that was saved before, when it waits or is not saved
       notCore: led(said, t('queued_not_core')),
       notConnected: led(said, t('not_connected')),
       queueFull: notSaved(t('why_queue_full')),
-      status: notSaved(t('why_status', '500')),
+      status: notSaved(t('why_status')),
       coreReason: notSaved(locale === 'zh_CN' ? '这段文字太长了。' : 'This text is too long.'),
     };
     assert.deepEqual(whole, JOINED[locale]);
@@ -254,8 +256,8 @@ test('a selection on a page that was saved before, when it waits or is not saved
     for (const s of [whole.queueFull, whole.status, whole.coreReason]) assert.ok(s.includes(locale === 'zh_CN' ? '选中的文字没存入：' : 'Your selected text wasn’t saved: '), s);
     for (const s of [whole.offline, whole.busy, whole.notCore, whole.notConnected]) assert.ok(s.includes(locale === 'zh_CN' ? '选中的文字：还没存入，排着队' : 'Your selected text: Not saved yet'), s);
     // the same refusal of a save that stands by itself is said as ever, with the core's "Not saved:"
-    const alone = { type: 'failed', reason: t('why_status', '500') } as const;
-    assert.equal(sentenceInstead(alone, lang, undefined, SAVE_MESSAGES), locale === 'zh_CN' ? '没存入：KeepEssence 那边出了点问题（500）' : 'Not saved: something went wrong at KeepEssence (500)');
+    const alone = { type: 'failed', reason: t('why_status') } as const;
+    assert.equal(sentenceInstead(alone, lang, undefined, SAVE_MESSAGES), locale === 'zh_CN' ? '没存入：KeepEssence 那边出了点问题，过一会儿再试。' : 'Not saved: something went wrong at KeepEssence. Try again in a moment.');
     assert.equal(sentenceInstead(alone, lang, undefined, SAVE_MESSAGES, { done: 'x', waiting: 'y' }), sentence(alone, lang, undefined, SAVE_MESSAGES));
   }
 });
@@ -377,4 +379,146 @@ test('the sentence for a save that was given up names it, in both locale files w
     assert.equal(said(bare), GAVE_UP[lang].replace(name, 'example.com'), `${lang}: without a title, the host of the address`);
     assert.ok(!/idempotency/i.test(messages.gave_up_busy?.message ?? '') && !mentionsTags(messages.gave_up_busy?.message ?? ''), lang);
   }
+});
+
+/* extension#44: what cannot be saved says its own reason, not the sentence about the browser's own pages: a web page
+   whose address is too long, a link that is not a web address, a link whose web address is too long. The words are
+   the ticket's (the first two) and the user-experience review's (the third, comment 7881016136), taken by program. */
+const OWN_REASON = {
+  page_too_long: { zh_CN: '这一页存不了：它的地址太长了。', en: 'This page can’t be saved: its address is too long.' },
+  link_not_web: { zh_CN: '这个链接存不了：它不是网页的地址。', en: 'This link can’t be saved: it isn’t a web address.' },
+  link_too_long: { zh_CN: '这个链接存不了：它的地址太长了。', en: 'This link can’t be saved: its address is too long.' },
+};
+
+test('a page whose address is too long, a link that is not a web address and a link whose address is too long have their own sentences, in both locale files word for word (extension#44)', () => {
+  for (const lang of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
+    for (const [key, words] of Object.entries(OWN_REASON)) {
+      assert.equal(messages[key]?.message, words[lang], `${lang} ${key}`);
+      assert.ok(!mentionsTags(messages[key]?.message ?? ''), `${lang} ${key}`);
+      assert.ok(!/['"]/.test(messages[key]?.message ?? ''), `${lang} ${key}: no straight apostrophe or quotation mark`);
+      assert.notEqual(messages[key]?.message, messages.not_web?.message, `${lang} ${key}: not the sentence about the browser's own pages`);
+    }
+    // the sentence about the browser's own pages is as it was
+    assert.equal(messages.not_web?.message, CANNOT_BE_SAVED[lang], lang);
+  }
+  /* which sentence the background says: the one named as the reason is (lib/items.ts, `NoSave`), whole, and not after
+     the core's "Not saved:" */
+  const background = read('background.ts');
+  assert.ok(background.includes("const cannotSave = (tabId: number | undefined, why: NoSave) => say(tabId, 'failed', t(why));"));
+  assert.ok(read('lib/items.ts').includes("export type NoSave = 'not_web' | 'page_too_long' | 'link_not_web' | 'link_too_long';"));
+});
+
+test('taking a device away is said with 撤掉 in the Chinese interface, nowhere with 撤销 (extension#44)', () => {
+  const messages = JSON.parse(read('_locales/zh_CN/messages.json')) as Record<string, { message?: string }>;
+  for (const [key, m] of Object.entries(messages)) assert.ok(!(m.message ?? '').includes('撤销'), `zh_CN ${key}: ${m.message}`);
+  assert.ok((messages.opt_connected_hint?.message ?? '').includes('撤掉') && (messages.opt_disconnect_hint?.message ?? '').includes('撤掉'));
+});
+
+test('the README speaks of taking a device away with 撤掉 too, nowhere with 撤销 (extension#44)', () => {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  assert.ok(!readme.includes('撤销'));
+  /* its paragraph about connecting: "Disconnect", the devices page, and what happens after */
+  for (const said of ['「断开」会撤掉这个浏览器', '也可以改名和撤掉', '被撤掉后']) assert.ok(readme.includes(said), said);
+});
+
+/* extension#44 (comment 7878318765; the table in comment 7880968992, rows 1 to 7; row 7's words from comment
+   7881016136): every sentence that says a save was not saved for a reason of this extension's own, whole, as a person
+   reads it. Each ends with one full stop. The last one is said when the answer gave no reason; it used to show the
+   status in brackets, and now says what to do. */
+const NOT_SAVED_BECAUSE: Record<string, { zh_CN: string; en: string }> = {
+  why_permission: {
+    zh_CN: '没存入：浏览器还没允许扩展访问你填的地址。',
+    en: 'Not saved: the browser has not allowed the extension to reach the address you set.',
+  },
+  why_unreachable: {
+    zh_CN: '没存入：连不上 KeepEssence，没法先检查这段文字。',
+    en: 'Not saved: KeepEssence could not be reached to check this text first.',
+  },
+  why_cannot_ask: {
+    zh_CN: '没存入：这段内容看起来像密码或凭据，这个页面上没法问你。',
+    en: 'Not saved: this looks like a password or a credential, and this page cannot show the question.',
+  },
+  why_image: { zh_CN: '没存入：读不到这张图片。', en: 'Not saved: the image could not be read.' },
+  why_image_large: { zh_CN: '没存入：图片太大。', en: 'Not saved: the image is too large.' },
+  why_queue_full: {
+    zh_CN: '没存入：排着队的太多了，先联网让它们存入。',
+    en: 'Not saved: too many are queued; go online so they can be saved.',
+  },
+  why_status: {
+    zh_CN: '没存入：KeepEssence 那边出了点问题，过一会儿再试。',
+    en: 'Not saved: something went wrong at KeepEssence. Try again in a moment.',
+  },
+};
+const endsOnce = (s: string) => /[^。.！!？?][。.]$/.test(s);
+
+test('every reason of this extension\'s own makes a whole sentence after "Not saved:" that ends with one full stop, and none shows a status (extension#44)', () => {
+  for (const [locale, lang] of [['zh_CN', 'zh'], ['en', 'en']] as const) {
+    const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+    // every reason the locale file has is one of these: a new one cannot come in without its full stop
+    assert.deepEqual(Object.keys(messages).filter((key) => key.startsWith('why_')).sort(), Object.keys(NOT_SAVED_BECAUSE).sort(), locale);
+    for (const [key, whole] of Object.entries(NOT_SAVED_BECAUSE)) {
+      const reason = messages[key]?.message ?? '';
+      /* as the extension says it (background.ts, `fail`): the contract's sentence with the reason where it goes */
+      assert.equal(sentence({ type: 'failed', reason }, lang, undefined, SAVE_MESSAGES), whole[locale], `${locale} ${key}`);
+      assert.ok(endsOnce(whole[locale]) && endsOnce(reason), `${locale} ${key}: one full stop at the end`);
+      assert.ok(!/\$\d|[（(]\d|\d{3}/.test(reason), `${locale} ${key}: no place for a number, and none in it`);
+    }
+  }
+  /* the status is not handed to the sentence any more, in neither of the two places that say it */
+  const background = read('background.ts');
+  assert.ok(background.includes("reason: closed(r.message, lang()) || t('why_status'),"));
+  assert.ok(background.includes("code: 'no_upload_url', at: 'asset', reason: t('why_status') };"));
+  assert.ok(!/t\('why_status',/.test(background) && !background.includes('String(r.status)'));
+});
+
+/* extension#44 (comments 7879263780 and 7881016136; the table's rows 16 to 21): the options page's lines for
+   "Disconnect" and for asking for a code, when the request did not do it. Without a reason of the core's, each is one
+   whole sentence that says KeepEssence cannot be reached right now and what to do; a status is never shown. With the
+   core's reason, the reason is said, closed as a sentence is, and for "Disconnect" also that this browser is still
+   connected. `opt_unreachable`, the half sentence both lines used to share, is gone. */
+const OPTIONS_LINES: Record<string, { zh_CN: string; en: string }> = {
+  opt_disconnect_unreachable: {
+    zh_CN: '没断开：现在连不上 KeepEssence。这个浏览器还接入着，过一会儿再点一次「断开」。',
+    en: 'Not disconnected: KeepEssence can’t be reached right now. This browser is still connected. Try “Disconnect” again in a moment.',
+  },
+  opt_disconnect_failed: { zh_CN: '没断开：$1这个浏览器还接入着。', en: 'Not disconnected: $1 This browser is still connected.' },
+  opt_code_unreachable: {
+    zh_CN: '没取到短码：现在连不上 KeepEssence，过一会儿再试。',
+    en: 'No code: KeepEssence can’t be reached right now. Try again in a moment.',
+  },
+  opt_code_failed: { zh_CN: '没取到短码：$1', en: 'No code: $1' },
+};
+/* made-up reasons, as a core might give them: with its full stop, and without one */
+const CORE_SAID = {
+  zh_CN: [
+    ['请求太多，请稍后再试。', '没断开：请求太多，请稍后再试。这个浏览器还接入着。', '没取到短码：请求太多，请稍后再试。'],
+    ['请求太多，请稍后再试', '没断开：请求太多，请稍后再试。这个浏览器还接入着。', '没取到短码：请求太多，请稍后再试。'],
+  ],
+  en: [
+    ['Too many requests. Try again later.', 'Not disconnected: Too many requests. Try again later. This browser is still connected.', 'No code: Too many requests. Try again later.'],
+    ['Too many requests', 'Not disconnected: Too many requests. This browser is still connected.', 'No code: Too many requests.'],
+  ],
+} as const;
+
+test('the options page: "not disconnected" and "no code" are whole sentences that show no status, and the core\'s reason is closed before what follows it (extension#44)', () => {
+  for (const [locale, lang] of [['zh_CN', 'zh'], ['en', 'en']] as const) {
+    const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+    for (const [key, words] of Object.entries(OPTIONS_LINES)) assert.equal(messages[key]?.message, words[locale], `${locale} ${key}`);
+    assert.equal(messages.opt_unreachable, undefined, `${locale}: the half sentence is gone`);
+    for (const key of ['opt_disconnect_unreachable', 'opt_code_unreachable']) assert.ok(endsOnce(messages[key]?.message ?? '') && !/\$\d|\d/.test(messages[key]?.message ?? ''), `${locale} ${key}`);
+    /* as the browser's own getMessage does for these entries: "$1" is where the one substitution goes */
+    const t = (key: string, sub: string) => (messages[key]?.message ?? key).split('$1').join(sub);
+    for (const [reason, disconnect, code] of CORE_SAID[locale]) {
+      assert.equal(t('opt_disconnect_failed', closed(reason, lang)), disconnect, `${locale}: ${reason}`);
+      assert.equal(t('opt_code_failed', closed(reason, lang)), code, `${locale}: ${reason}`);
+      for (const s of [disconnect, code]) assert.ok(endsOnce(s) && !/。。|\.\.|。\.|\.。/.test(s), s);
+    }
+  }
+  /* the page says them so: the core's reason closed, else the whole sentence; the status of the answer is not read */
+  const options = read('options.ts');
+  assert.ok(options.includes('const coreSaid = (r: { message: string }): string => closed(r.message, lang);'));
+  assert.ok(options.includes("codeState(reason ? t('opt_code_failed', reason) : t('opt_code_unreachable'), { again: true, danger: true });"));
+  assert.ok(options.includes("show($('disconnect-error'), reason ? t('opt_disconnect_failed', reason) : t('opt_disconnect_unreachable'));"));
+  assert.ok(!options.includes('String(r.status)') && !options.includes('opt_unreachable'), 'no status is turned into words');
 });

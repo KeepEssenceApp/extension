@@ -18,8 +18,15 @@ const TITLE_MAX = 300;
 const URL_MAX = 2000;
 const TEXT_MAX = 200000;
 
+/** extension#44. Why an address cannot be saved: it is not a web address (only http and https are), or it is one
+    and is longer than the contract takes. null: it can be saved. */
+export function addressProblem(url: string | undefined): 'not_web' | 'too_long' | null {
+  if (!url || !/^https?:\/\//i.test(url)) return 'not_web';
+  return url.length > URL_MAX ? 'too_long' : null;
+}
+
 export function isWeb(url: string | undefined): url is string {
-  return !!url && /^https?:\/\//i.test(url) && url.length <= URL_MAX;
+  return addressProblem(url) === null;
 }
 
 const clip = (s: string | undefined, max: number): string | undefined => {
@@ -60,7 +67,18 @@ export interface MenuInfo {
 export type MenuTarget =
   | { what: 'request'; request: SaveRequest }
   | { what: 'image'; srcUrl: string; request: SaveRequest }
-  | { what: 'none'; why: 'not_web' | 'nothing' };
+  | { what: 'none'; why: NoSave | 'nothing' };
+
+/** extension#44. What was pressed on cannot be saved, and why: the page has no web address (`not_web`); the page's
+    web address is too long (`page_too_long`); the link is not a web address (`link_not_web`); the link's web
+    address is too long (`link_too_long`). Each is the name of its sentence in the locale files. */
+export type NoSave = 'not_web' | 'page_too_long' | 'link_not_web' | 'link_too_long';
+
+/** Why a page with this address cannot be saved; null when it can. */
+export const pageProblem = (url: string | undefined): 'not_web' | 'page_too_long' | null => {
+  const problem = addressProblem(url);
+  return problem === 'too_long' ? 'page_too_long' : problem;
+};
 
 /** What a context-menu click means. `selection` is the text read from the page (with its line
     breaks) when that worked; the menu's own flattened copy otherwise. */
@@ -71,7 +89,11 @@ export function menuTarget(info: MenuInfo, tab: TabLike, selection?: string): Me
   switch (info.menuItemId) {
     case 'save-page': {
       const r = pageRequest({ url: origin, title }, undefined, entry);
-      return r ? { what: 'request', request: r } : { what: 'none', why: 'not_web' };
+      if (r) return { what: 'request', request: r };
+      /* a web page whose address is too long says so; the tab's address may be hidden from the extension, then the
+         menu's own is what is known */
+      const tooLong = [tab.url, info.pageUrl].some((url) => addressProblem(url) === 'too_long');
+      return { what: 'none', why: tooLong ? 'page_too_long' : 'not_web' };
     }
     case 'save-selection': {
       const text = clip(selection, TEXT_MAX) ?? clip(info.selectionText, TEXT_MAX);
@@ -79,7 +101,8 @@ export function menuTarget(info: MenuInfo, tab: TabLike, selection?: string): Me
       return { what: 'request', request: selectionRequest(text, origin, title, entry) };
     }
     case 'save-link': {
-      if (!isWeb(info.linkUrl)) return { what: 'none', why: 'not_web' };
+      const problem = addressProblem(info.linkUrl);
+      if (problem) return { what: 'none', why: problem === 'too_long' ? 'link_too_long' : 'link_not_web' };
       return { what: 'request', request: compact({ kind: 'link', url: info.linkUrl, entry }) };
     }
     case 'save-image': {

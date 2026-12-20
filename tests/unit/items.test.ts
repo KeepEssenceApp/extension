@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deviceName, imageAsLink, isWeb, menuTarget, nameOf, pageRequest, selectionOf, serverOrigin } from '../../src/lib/items.ts';
+import { addressProblem, deviceName, imageAsLink, isWeb, menuTarget, nameOf, pageProblem, pageRequest, selectionOf, serverOrigin } from '../../src/lib/items.ts';
 import { scaled } from '../../src/lib/image.ts';
 
 /* SaveRequest in the contract, additionalProperties: false */
@@ -31,7 +31,7 @@ test('the menu saves the thing that was pointed at', () => {
 
   const link = menuTarget({ menuItemId: 'save-link', linkUrl: 'https://example.com/outbox' }, tab);
   assert.deepEqual(link, { what: 'request', request: { kind: 'link', url: 'https://example.com/outbox', entry: 'context-menu' } });
-  assert.deepEqual(menuTarget({ menuItemId: 'save-link', linkUrl: 'javascript:void(0)' }, tab), { what: 'none', why: 'not_web' });
+  assert.deepEqual(menuTarget({ menuItemId: 'save-link', linkUrl: 'javascript:void(0)' }, tab), { what: 'none', why: 'link_not_web' });
 
   const image = menuTarget({ menuItemId: 'save-image', srcUrl: 'https://cdn.example.com/a.png' }, tab);
   assert.deepEqual(image, { what: 'image', srcUrl: 'https://cdn.example.com/a.png', request: { kind: 'image', url: tab.url, title: '把定时任务做成幂等的七种写法', entry: 'context-menu' } });
@@ -151,4 +151,40 @@ test('a title that is cut right after a space is named without that space in fro
   const title = 'Seven ways to make a schedule idempotent, and when each of them fails';
   assert.equal([...title].slice(0, 30).join(''), 'Seven ways to make a schedule ', 'the first 30 characters end with a space');
   assert.equal(nameOf({ kind: 'link', url: tab.url, title }), 'Seven ways to make a schedule…');
+});
+
+/* extension#44: what cannot be saved says its own reason. An address is not a web address, or it is one and is longer
+   than the contract takes (2000 characters); a page and a link each have their sentence for it. */
+test('why an address cannot be saved: not a web address, or a web address that is too long (extension#44)', () => {
+  const long = `https://blog.example.dev/${'a'.repeat(2000)}`;
+  const atTheLimit = `https://blog.example.dev/${'a'.repeat(2000 - 'https://blog.example.dev/'.length)}`;
+  assert.equal(atTheLimit.length, 2000);
+  assert.equal(addressProblem(atTheLimit), null, '2000 characters: it can be saved');
+  assert.equal(addressProblem(`${atTheLimit}a`), 'too_long', '2001: too long');
+  assert.equal(addressProblem(long), 'too_long');
+  for (const url of [undefined, '', 'chrome://settings/', 'file:///Users/someone/made-up.html', 'mailto:hello@example.com', 'javascript:void(0)', `chrome://settings/${'a'.repeat(2000)}`]) {
+    assert.equal(addressProblem(url), 'not_web', String(url).slice(0, 40));
+  }
+  // a page: its own two answers
+  assert.equal(pageProblem('https://example.com/'), null);
+  assert.equal(pageProblem('chrome://newtab/'), 'not_web');
+  assert.equal(pageProblem(undefined), 'not_web');
+  assert.equal(pageProblem(long), 'page_too_long');
+  assert.equal(isWeb(long), false, 'and it is not sent');
+});
+
+test('the menu on what cannot be saved says which of the four it is (extension#44)', () => {
+  const long = `https://blog.example.dev/${'a'.repeat(2000)}`;
+  // the page: its web address is too long (known from the tab, or only from the menu when the tab's is hidden)
+  assert.deepEqual(menuTarget({ menuItemId: 'save-page', pageUrl: long }, { url: long }), { what: 'none', why: 'page_too_long' });
+  assert.deepEqual(menuTarget({ menuItemId: 'save-page', pageUrl: long }, {}), { what: 'none', why: 'page_too_long' });
+  assert.deepEqual(menuTarget({ menuItemId: 'save-page', pageUrl: 'file:///Users/someone/made-up.html' }, { url: 'file:///Users/someone/made-up.html' }), { what: 'none', why: 'not_web' });
+  // a link: not a web address, or a web address that is too long
+  for (const linkUrl of ['mailto:hello@example.com', 'javascript:void(0)', 'tel:+10000000000', 'file:///Users/someone/made-up.html']) {
+    assert.deepEqual(menuTarget({ menuItemId: 'save-link', linkUrl }, tab), { what: 'none', why: 'link_not_web' }, linkUrl);
+  }
+  assert.deepEqual(menuTarget({ menuItemId: 'save-link' }, tab), { what: 'none', why: 'link_not_web' });
+  assert.deepEqual(menuTarget({ menuItemId: 'save-link', linkUrl: long }, tab), { what: 'none', why: 'link_too_long' });
+  // a link on a page that cannot be saved itself is saved as ever: the link is what was pointed at
+  assert.deepEqual(menuTarget({ menuItemId: 'save-link', linkUrl: 'https://example.com/outbox' }, { url: long }), { what: 'request', request: { kind: 'link', url: 'https://example.com/outbox', entry: 'context-menu' } });
 });

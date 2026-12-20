@@ -413,8 +413,8 @@ test('the options page, "Disconnect" answered 200 by something else: the browser
     backend.fake.state.inFront = null;
   }
   console.log(`# found, Disconnect answered 200 by something else: the page said ${JSON.stringify(line)}; view ${await view()}; the credential is ${(await stored('credential')) === credential ? 'kept' : 'gone'}`);
-  assert.equal(line, await word('opt_disconnect_failed', await word('opt_unreachable')));
-  assert.equal(line, { zh: '没断开：连不上 KeepEssence', en: 'Not disconnected: KeepEssence could not be reached' }[lang]);
+  assert.equal(line, await word('opt_disconnect_unreachable'));
+  assert.equal(line, { zh: '没断开：现在连不上 KeepEssence。这个浏览器还接入着，过一会儿再点一次「断开」。', en: 'Not disconnected: KeepEssence can’t be reached right now. This browser is still connected. Try “Disconnect” again in a moment.' }[lang]);
   assert.equal(await view(), 'connected');
   assert.equal(await stored('credential'), credential, 'the core still knows this browser, so the browser keeps its credential');
 });
@@ -433,14 +433,14 @@ test('the options page, connecting while something else answers 200: no code is 
       el.value = 'A made-up browser';
       el.dispatchEvent(new Event('change'));
     });
-    const expected = await word('opt_code_failed', await word('opt_unreachable'));
+    const expected = await word('opt_code_unreachable');
     noCode = await until('the line that says no code came', async () => ((await state()) === expected ? expected : null));
     assert.equal(await shortCode(), '', 'nothing of the page that came back is shown as a code');
     assert.equal(await options.locator('#again').isHidden(), false);
   } finally {
     backend.fake.state.inFront = null;
   }
-  assert.equal(noCode, { zh: '没取到短码：连不上 KeepEssence', en: 'No code: KeepEssence could not be reached' }[lang]);
+  assert.equal(noCode, { zh: '没取到短码：现在连不上 KeepEssence，过一会儿再试。', en: 'No code: KeepEssence can’t be reached right now. Try again in a moment.' }[lang]);
   await options.locator('#again').click();
   const code = await aCode();
   const waiting = await state();
