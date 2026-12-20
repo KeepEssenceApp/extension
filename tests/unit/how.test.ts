@@ -7,7 +7,9 @@ import { howLines } from '../../src/lib/how.ts';
 // languages, word for word. The words without a shortcut are the user-experience review's; punctuation and
 // quotation marks count: one character changed here is a change of wording, and that needs a new ruling, not an edit.
 // extension#39: the small line names the way as the browser's menu has it. The menu has "Extensions › Manage
-// extensions", and "Keyboard shortcuts" is on the left of that page, not in the menu.
+// extensions", and "Keyboard shortcuts" is on the left of that page, not in the menu. In Chinese the two browsers
+// name both places differently, so the one sentence gives Chrome's names with Edge's in brackets; that part is the
+// user-experience review's too (ENTRY_ZH below), and the words around it join it into a sentence.
 type Lang = 'en' | 'zh_CN';
 const catalogue = (lang: Lang) =>
   JSON.parse(readFileSync(new URL(`../../src/_locales/${lang}/messages.json`, import.meta.url), 'utf8')) as Record<string, { message: string }>;
@@ -24,7 +26,7 @@ const WITH_A_KEY: Record<Lang, string> = {
 const WITHOUT_A_KEY: Record<Lang, { lead: string; hint: string }> = {
   zh_CN: {
     lead: '点工具栏上的 KeepEssence 按钮：存入当前网页；有选中的文字时一起存入。在网页、选中的文字、链接或图片上点右键：存入它。存入了、之前存过，或者没存入，页面右下角都会说一句。',
-    hint: '快捷键还没设上。打开浏览器菜单里的「扩展程序 › 管理扩展程序」，再点左边的「键盘快捷键」，可以给它设一个。',
+    hint: '快捷键还没设上。在浏览器的「管理扩展程序」（Edge 是「管理扩展」）里，左边的「键盘快捷键」（Edge 是「键盘快捷方式」）里可以给它设一个。',
   },
   en: {
     lead: 'Click the KeepEssence button in the toolbar: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you.',
@@ -65,6 +67,17 @@ test('the small line no longer says the shortcuts are in the browser\'s menu (ex
     assert.equal(hint, WITHOUT_A_KEY[lang].hint);
     assert.ok(!hint.includes('「扩展程序 › 键盘快捷键」') && !hint.includes('Extensions › Keyboard shortcuts'), lang);
   }
+});
+
+const ENTRY_ZH = '「管理扩展程序」（Edge 是「管理扩展」）里，左边的「键盘快捷键」（Edge 是「键盘快捷方式」）';
+
+test('in Chinese the small line names the way in Chrome and, in brackets, in Edge, in one sentence for both; the English one is as it was (extension#39)', () => {
+  const zh = catalogue('zh_CN').opt_how_nokey_hint?.message ?? '';
+  assert.equal(zh.split(ENTRY_ZH).length, 2, 'the settled part is in the sentence once, word for word');
+  assert.equal(zh, `快捷键还没设上。在浏览器的${ENTRY_ZH}里可以给它设一个。`);
+  assert.ok(!zh.includes('扩展程序 ›') && !zh.includes('再点左边的'), 'nothing is left of the sentence that named Chrome only');
+  assert.equal(catalogue('en').opt_how_nokey_hint?.message, 'No keyboard shortcut is set. Open Extensions › Manage extensions in the browser menu, then choose Keyboard shortcuts on the left to set one.');
+  assert.ok(!/Edge/.test(catalogue('en').opt_how_nokey_hint?.message ?? ''), 'the English sentence does not tell the browsers apart');
 });
 
 test('nothing is left of "or press: no shortcut set": no entry is put where the key goes (extension#24)', () => {
