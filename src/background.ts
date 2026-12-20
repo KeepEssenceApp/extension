@@ -18,7 +18,7 @@ import { LIMITS, SAVE_MESSAGES } from './generated/contract.ts';
 import * as api from './lib/api.ts';
 import { imageFrames } from './lib/frames.ts';
 import { fromBase64, prepareImage } from './lib/image.ts';
-import { imageAsLink, isWeb, menuTarget, MENUS, pageRequest, selectionOf, type Entry, type MenuInfo } from './lib/items.ts';
+import { imageAsLink, isWeb, menuTarget, MENUS, nameOf, pageRequest, selectionOf, type Entry, type MenuInfo } from './lib/items.ts';
 import { langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
 import { enqueue, flush, onDirect, onReplay, type Ended, type Refusal } from './lib/queue.ts';
 import { secretLike } from './lib/secret.ts';
@@ -175,12 +175,17 @@ function retryLater(notBefore?: number): void {
 }
 
 /** The core still answered 409 at the sixth try, ten minutes or more after the first: the save is given up. What is
-    said is this extension's own sentence, not what came with the 409 (that is about the request and its key). */
-const gaveUp = (tabId: number | undefined, said?: Said) => say(tabId, 'failed', led(said, t('gave_up_busy')));
+    said is this extension's own sentence, not what came with the 409 (that is about the request and its key). It
+    names the save (extension#39: `nameOf`), because it is said minutes after the press and mostly outside the page;
+    a save that has nothing to be named by gets the sentence without a name. */
+const gaveUp = (tabId: number | undefined, entry: PendingSave, said?: Said) => {
+  const name = nameOf(entry.request);
+  return say(tabId, 'failed', led(said, name ? t('gave_up_busy', name) : t('gave_up_busy_unnamed')));
+};
 
 /** A queued save ended without being saved: never quietly. Nobody may be looking at the page it came from by now,
     so it is said where a page cannot show it (the mark on the button and a system notification). */
-const ended = (x: Ended, server: string) => (x.gaveUp ? gaveUp(undefined) : tell(undefined, { type: 'failed', reason: x.reason }, server));
+const ended = (x: Ended, server: string) => (x.gaveUp ? gaveUp(undefined, x.entry) : tell(undefined, { type: 'failed', reason: x.reason }, server));
 
 /** Sends what is waiting, silently. Only a save that ended without being saved is spoken about. */
 async function flushQueue(): Promise<void> {
@@ -252,7 +257,7 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
       await remove('credential', 'device');
       return notConnected(tabId, entry, server, said);
     case 'gave_up':
-      return gaveUp(tabId, said);
+      return gaveUp(tabId, entry, said);
     case 'fail':
       return tell(tabId, { type: 'failed', reason: sent.reason }, server, said);
   }

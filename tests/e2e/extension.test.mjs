@@ -628,6 +628,13 @@ test('E3 the core is still working on the same key (409): the save is kept and n
   await page.close();
 });
 
+/* extension#39: what is said of a save that was given up. The words are the user-experience review's (the ticket),
+   with the place of the page's title as written there. */
+const GAVE_UP = {
+  zh: '「{标题}」没存入。KeepEssence 那边一直没处理完。回到那一页，再存一次。',
+  en: '"{title}" wasn\'t saved. KeepEssence didn\'t finish in time. Go back to that page and save it again.',
+};
+
 /* extension#39: what is said on a page that cannot be saved (the browser's own pages, a file on this computer). The
    words are the user-experience review's (the ticket), as they must be handed to the notification. */
 const CANNOT_BE_SAVED = {
@@ -691,7 +698,11 @@ test('E3 the core still works on the same key at the sixth 409 in a row: the sav
     assert.equal(Object.keys(notes).length, 1, 'one notification');
     /* it says this extension's own sentence for it, not what came with the 409 (that names the request's key) */
     const said = await inWorker(() => globalThis.keNoted);
-    assert.deepEqual(said, [await word('gave_up_busy')]);
+    /* extension#39: it names the save, by the title of its page (this one's is shorter than 30 characters, so it is
+       whole; the cut and the save without a title are in tests/unit/) */
+    assert.ok(kept.request.title && [...kept.request.title].length <= 30, kept.request.title);
+    assert.deepEqual(said, [GAVE_UP[lang].replace(lang === 'zh' ? '{标题}' : '{title}', kept.request.title)]);
+    assert.deepEqual(said, [await word('gave_up_busy', kept.request.title)]);
     assert.ok(backend.fake.state.requests.length > 0 && !/idempotency/i.test(said.join(' ')), 'the header\'s name is not shown to the user');
   } finally {
     backend.fake.state.stillWorking = false;

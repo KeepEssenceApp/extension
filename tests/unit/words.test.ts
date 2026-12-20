@@ -100,14 +100,15 @@ test('nothing the English interface shows says "tier" (extension#17)', () => {
 // now (5xx, 429, or 409 while it still works on the same key): one sentence in the page for all three, and the options
 // page's line for a queue that does not wait for the network or the connection; and what is said when such a save is
 // given up at the sixth 409 in a row. The words are the user-experience review's, on extension#13: `queued_busy` and
-// `gave_up_busy` from comment 7865129796, `opt_queued_busy` from comment 7864967568 (its "N" is "$1" here, where the
-// number goes).
+// `gave_up_busy_unnamed` from comment 7865129796, `opt_queued_busy` from comment 7864967568 (its "N" is "$1" here, where
+// the number goes). extension#39: a save that is given up is now named in the sentence (`gave_up_busy`, held further
+// down); the sentence of extension#13 is what is said of a save that has nothing to be named by.
 const BUSY_WORDS: Record<string, { zh_CN: string; en: string }> = {
   queued_busy: {
     zh_CN: '还没存入，排着队。KeepEssence 那边这会儿有点忙，好了就自动存入，不用再点。',
     en: 'Not saved yet, queued. KeepEssence is busy right now; it’ll be saved automatically as soon as it can. No need to press again.',
   },
-  gave_up_busy: {
+  gave_up_busy_unnamed: {
     zh_CN: '没存入。KeepEssence 那边一直没处理完，请回到那个网页再存一次。',
     en: 'Not saved. KeepEssence didn’t finish handling it. Please go back to that page and save it again.',
   },
@@ -239,4 +240,29 @@ test('the sentence for a page that cannot be saved is in both locale files word 
   }
   // it is this extension's own whole sentence: it is not put after the core's "Not saved:"
   assert.ok(!read('background.ts').includes("'why_not_web'"));
+});
+
+// extension#39: a save that is given up says which one it was. It is said ten minutes or more after the press, as a
+// notification, and "Not saved." alone did not say what. The words are the user-experience review's, taken from the
+// ticket's comment by program ("$1" is where the name goes: the title of the page, cut at 30 characters; without a
+// title, the host of the address; tests/unit/items.test.ts holds how the name is made). The quotation marks and the
+// apostrophes are as written there.
+const GAVE_UP = {
+  zh_CN: '「{标题}」没存入。KeepEssence 那边一直没处理完。回到那一页，再存一次。',
+  en: '"{title}" wasn\'t saved. KeepEssence didn\'t finish in time. Go back to that page and save it again.',
+};
+
+test('the sentence for a save that was given up names it, in both locale files word for word: a long title is cut, and without a title it is the host (extension#39)', async () => {
+  const { nameOf } = await import('../../src/lib/items.ts');
+  const long = { kind: 'link', url: 'https://example.com/a', title: '把定时任务做成幂等的七种写法，以及它们各自在什么时候会出错呢，附一张对照表' } as const;
+  const bare = { kind: 'link', url: 'https://example.com/a/made-up/path' } as const;
+  for (const [lang, name] of [['zh_CN', '{标题}'], ['en', '{title}']] as const) {
+    const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
+    assert.equal(messages.gave_up_busy?.message, GAVE_UP[lang].replace(name, '$1'), lang);
+    /* as the browser's own getMessage does for this entry: "$1" is where the one substitution goes */
+    const said = (request: Parameters<typeof nameOf>[0]) => (messages.gave_up_busy?.message ?? '').split('$1').join(nameOf(request));
+    assert.equal(said(long), GAVE_UP[lang].replace(name, '把定时任务做成幂等的七种写法，以及它们各自在什么时候会出错呢…'), `${lang}: a title of more than 30 characters is cut`);
+    assert.equal(said(bare), GAVE_UP[lang].replace(name, 'example.com'), `${lang}: without a title, the host of the address`);
+    assert.ok(!/idempotency/i.test(messages.gave_up_busy?.message ?? '') && !mentionsTags(messages.gave_up_busy?.message ?? ''), lang);
+  }
 });

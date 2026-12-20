@@ -103,6 +103,25 @@ export function selectionOf(page: SaveRequest): SaveRequest | null {
   return page.kind === 'link' && page.text ? selectionRequest(page.text, page.url, page.title, page.entry) : null;
 }
 
+const NAME_MAX = 30;
+
+/** extension#39. What a save is called when the user has to be told which one it was (a save that was given up:
+    nobody may be looking at its page by then): the title of the page it was pressed on, also for a selection or a
+    picture of that page; a title longer than 30 characters is cut there, with "…" after it. Without a title: the
+    host of the save's address (`example.com`). '' when it has neither. */
+export function nameOf(request: SaveRequest): string {
+  const title = (request.title ?? '').trim();
+  if (title) {
+    const chars = [...title]; // whole characters: a sign made of two code units is not cut in half
+    return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX).join('').trimEnd()}…` : title;
+  }
+  try {
+    return request.url ? new URL(request.url).hostname : '';
+  } catch {
+    return '';
+  }
+}
+
 /** When the bytes of an image cannot be read, its address is saved as a link instead. */
 export function imageAsLink(srcUrl: string, entry: string | undefined): SaveRequest | null {
   return isWeb(srcUrl) ? compact({ kind: 'link', url: srcUrl, entry }) : null;
