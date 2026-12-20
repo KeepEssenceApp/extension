@@ -233,6 +233,10 @@ async function init(): Promise<void> {
     if (checked === stored.credential) return;
     checked = stored.credential;
     const me = await api.getThisDevice({ server, lang, credential: stored.credential });
+    /* extension#59. The answer is about the connection that was asked about. When this browser no longer holds that
+       one, nothing is done with the answer: the core's own 401 for it does not end the connection held now, and the
+       name it carries is not stored as the name of another connection (or of none). */
+    if (!(await still(stored.credential))) return;
     if (me.ok && me.data.device.name !== stored.device?.name) {
       await write({ device: { id: me.data.device.id, name: me.data.device.name } }); // renamed on the devices page
     } else if (!me.ok && revoked(me)) {
