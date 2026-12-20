@@ -178,11 +178,14 @@ async function init(): Promise<void> {
   const stored = await read('credential', 'device', 'deviceName', 'queue');
   const address = $<HTMLInputElement>('server');
   if (document.activeElement !== address) address.value = server;
-  /* "once you are online and connected" is said only when that is what the queue waits for */
-  const queuedKey = stored.credential && waitsForCore(stored.queue) ? 'opt_queued_busy' : 'opt_queued';
-  const queued = stored.queue?.length ? t(queuedKey, String(stored.queue.length)) : null;
-  show($('queued-line'), queued);
-  show($('connect-queued-line'), queued);
+  const waiting = stored.queue?.length ?? 0;
+  /* extension#39. Not connected, and something waits: a press before connecting put it in the queue and opened this
+     page. It is said at the top of the card, under its title, in the size of the body, so that it is what a person
+     sees first: the press did not save yet, and connecting is what saves it. */
+  show($('waiting-line'), !stored.credential && waiting ? t('opt_queued_connect', String(waiting)) : null);
+  /* Connected: the small line at the bottom of the card, as it was. "once you are online and connected" is said only
+     when that is what the queue waits for. */
+  show($('queued-line'), stored.credential && waiting ? t(waitsForCore(stored.queue) ? 'opt_queued_busy' : 'opt_queued', String(waiting)) : null);
   $('server-line').textContent = $('connect-server-line').textContent = t('opt_server_at', server);
 
   if (!(await mayReach(server))) {

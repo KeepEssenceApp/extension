@@ -628,21 +628,38 @@ test('E3 the core is still working on the same key (409): the save is kept and n
   await page.close();
 });
 
+/* extension#39: what is said of a save that was given up. The words are the user-experience review's (the ticket),
+   with the place of the page's title as written there. */
+const GAVE_UP = {
+  zh: '「{标题}」没存入。KeepEssence 那边一直没处理完。回到那一页，再存一次。',
+  en: '“{title}” wasn’t saved. KeepEssence didn’t finish in time. Go back to that page and save it again.',
+};
+
+/* extension#39: what is said on a page that cannot be saved (the browser's own pages, a file on this computer). The
+   words are the user-experience review's (the ticket), as they must be handed to the notification. */
+const CANNOT_BE_SAVED = {
+  zh: '这一页存不了。浏览器自己的页面（比如新标签页、设置、电脑上的文件）不能存入。',
+  en: 'This page can’t be saved. The browser’s own pages, such as a new tab, settings or a file on this computer, can’t be saved.',
+};
+
+/** The browser does not give back what a notification says, so what is handed to it is noted on the way
+    (`globalThis.keNoted` in the worker; emptied when it is there already). The notification is still raised. */
+const NOTE = () => {
+  if (globalThis.keNoted) return void (globalThis.keNoted.length = 0);
+  const noted = (globalThis.keNoted = []);
+  const create = chrome.notifications.create.bind(chrome.notifications);
+  chrome.notifications.create = (...args) => {
+    noted.push(args.find((a) => a && typeof a === 'object')?.message);
+    return create(...args);
+  };
+};
+
 test('E3 the core still works on the same key at the sixth 409 in a row: the save is given up, not dropped quietly; a badge on the button and a system notification say that it was not saved (extension#14)', T, async (t) => {
   if (!backend.fake) return t.skip('a real core cannot be made to hold a key from here; covered against the fake core');
   const pageUrl = `${site.url}/held-too-long`;
   const page = await open(pageUrl);
   await clearNotifications();
-  /* the browser does not give back what a notification says, so what is handed to it is noted on the way */
-  await inWorker(() => {
-    if (globalThis.keNoted) return void (globalThis.keNoted.length = 0);
-    const noted = (globalThis.keNoted = []);
-    const create = chrome.notifications.create.bind(chrome.notifications);
-    chrome.notifications.create = (...args) => {
-      noted.push(args.find((a) => a && typeof a === 'object')?.message);
-      return create(...args);
-    };
-  });
+  await inWorker(NOTE);
   let kept;
   try {
     backend.fake.state.stillWorking = true;
@@ -681,7 +698,11 @@ test('E3 the core still works on the same key at the sixth 409 in a row: the sav
     assert.equal(Object.keys(notes).length, 1, 'one notification');
     /* it says this extension's own sentence for it, not what came with the 409 (that names the request's key) */
     const said = await inWorker(() => globalThis.keNoted);
-    assert.deepEqual(said, [await word('gave_up_busy')]);
+    /* extension#39: it names the save, by the title of its page (this one's is shorter than 30 characters, so it is
+       whole; the cut and the save without a title are in tests/unit/) */
+    assert.ok(kept.request.title && [...kept.request.title].length <= 30, kept.request.title);
+    assert.deepEqual(said, [GAVE_UP[lang].replace(lang === 'zh' ? '{标题}' : '{title}', kept.request.title)]);
+    assert.deepEqual(said, [await word('gave_up_busy', kept.request.title)]);
     assert.ok(backend.fake.state.requests.length > 0 && !/idempotency/i.test(said.join(' ')), 'the header\'s name is not shown to the user');
   } finally {
     backend.fake.state.stillWorking = false;
@@ -718,9 +739,20 @@ test('E3 where a page cannot be scripted: a badge on the button and a system not
   await own.goto('chrome://version/');
   const ownTab = await tabIdOf(own);
   const before = (await backend.items()).length;
+  await clearNotifications();
+  await inWorker(NOTE);
   await press(own, 'toolbar', { url: 'chrome://version/' });
   await until('the badge', async () => (await inWorker((t) => chrome.action.getBadgeText({ tabId: t }), ownTab)) === '!');
   assert.equal((await backend.items()).length, before);
+  /* extension#39: what the notification says is this extension's sentence for a page that cannot be saved, whole
+     (the user-experience review's words), not "Not saved:" with a reason after it */
+  const said = await until('what was handed to the notification', async () => {
+    const noted = await inWorker(() => globalThis.keNoted ?? []);
+    return noted.length ? noted : null;
+  });
+  assert.deepEqual(said, [CANNOT_BE_SAVED[lang]]);
+  assert.equal(await word('not_web'), CANNOT_BE_SAVED[lang]);
+  await clearNotifications();
   await own.close();
 });
 
@@ -788,18 +820,48 @@ test('E1 refused: it says so, and another code can be asked for', T, async () =>
   await until('another code', async () => ((await code()) !== refused && /^[A-Z0-9]{3,4}-[A-Z0-9]{3,4}$/.test(await code())) || null);
 });
 
-test('E3 not connected: the save waits, the sentence says so, and it is saved once the browser is allowed', T, async () => {
+/* extension#39: what the options page says when this browser is not connected and a save waits. The words are the
+   user-experience review's (the ticket), as they must come out on the page with one save waiting. */
+const WAITS_TO_CONNECT = {
+  zh: '有 $1 条还没存入，排着队。接入后自动存入，不用再点。'.replace('$1', '1'),
+  en: '$1 queued, not saved yet. Once you connect, they’ll be saved automatically. No need to press again.'.replace('$1', '1'),
+};
+
+test('E3 not connected: the save waits, the sentence says so, the options page says it first thing, and it is saved once the browser is allowed', T, async () => {
   const page = await open(`${site.url}/unconnected`);
   const pageUrl = `${site.url}/unconnected`;
+  /* before the press nothing waits, and the options page says nothing about waiting */
+  assert.equal(await options.locator('#waiting-line').isVisible(), false);
   await press(page);
   await expectToast(page, await word('not_connected'));
   assert.equal((await stored('queue')).length, 1);
   assert.equal((await itemsWith((i) => i.url === pageUrl)).length, 0);
 
   await options.bringToFront();
+  /* extension#39: the press opened this page, and the first thing in the card is that the save waits: under the
+     card's title, above everything else in it, in the size and colour of the body, without scrolling */
+  const waiting = options.locator('#waiting-line');
+  await until('the sentence about the save that waits', async () => (await waiting.textContent()) === WAITS_TO_CONNECT[lang]);
+  assert.equal(await word('opt_queued_connect', '1'), WAITS_TO_CONNECT[lang]);
+  assert.ok(await waiting.isVisible());
+  const box = (selector) => options.locator(selector).boundingBox();
+  const [title, line, name] = [await box('#connection h2'), await box('#waiting-line'), await box('#view-connect label')];
+  assert.ok(title.y + title.height <= line.y && line.y + line.height <= name.y, 'under the title of the card, above the rest of it');
+  const [innerHeight, scrollY] = await options.evaluate(() => [window.innerHeight, window.scrollY]);
+  assert.ok(scrollY === 0 && line.y + line.height <= innerHeight, `it is on the screen without scrolling (${Math.round(line.y + line.height)} of ${innerHeight})`);
+  const look = (selector) => options.locator(selector).evaluate((el) => [getComputedStyle(el).fontSize, getComputedStyle(el).color]);
+  assert.deepEqual(await look('#waiting-line'), await look('body'), 'the size and the colour of the body, not of a small grey line');
+  assert.notDeepEqual(await look('#waiting-line'), await look('#connect-server-line'));
+  /* the small grey line at the bottom of this view is gone; the one of a connected browser is not shown here */
+  assert.equal(await options.locator('#connect-queued-line').count(), 0);
+  assert.equal(await options.locator('#queued-line').isVisible(), false);
+
   assert.equal((await backend.approve(await code())).status, 200);
   await until('the connected view', async () => (await view()) === 'connected');
   await until('the waiting save to arrive', async () => (await itemsWith((i) => i.url === pageUrl)).length === 1);
   await until('the queue to empty', async () => ((await stored('queue')) ?? []).length === 0);
+  /* connected, and nothing waits: the sentence is gone */
+  await until('the sentence to go', async () => !(await waiting.isVisible()));
+  assert.equal(await waiting.textContent(), '');
   await page.close();
 });
