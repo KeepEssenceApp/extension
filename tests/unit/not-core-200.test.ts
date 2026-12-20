@@ -41,9 +41,9 @@ const save = () => api.saveItem(conn, { kind: 'link', url: 'https://example.com/
 
 /* ---------------------------------------------------------------- the contract, read here */
 
-type Schema = { $ref?: string; required?: string[]; properties?: Record<string, { enum?: string[] }> };
+type Schema = { $ref?: string; required?: string[]; properties?: Record<string, { enum?: string[]; description?: string }> };
 const contract = parse(readFileSync(new URL('../../contract/openapi.yaml', import.meta.url), 'utf8')) as {
-  paths: Record<string, Record<string, { responses: Record<string, { content?: Record<string, { schema: Schema }> }> }>>;
+  paths: Record<string, Record<string, { description?: string; responses: Record<string, { content?: Record<string, { schema: Schema }> }> }>>;
   components: { schemas: Record<string, Schema> };
 };
 /** The schema of a success of one operation, as the contract gives it; null when that success has no body. */
@@ -185,13 +185,28 @@ for (const op of WITHOUT_A_BODY) {
   });
 }
 
-test('PUT to the upload address: the contract does not say what its success looks like, so its 2xx is not judged; `complete` after it is (extension#29, spec#76)', async () => {
-  // the contract has no operation for the upload address: all it says is in the description of `upload_url`
+test('PUT to the upload address: the contract says that an upload that went through is answered 204 with no body, and only a 204 is taken as it; any other 2xx is not the core\'s answer (extension#36, spec#76)', async () => {
+  // the contract has no operation for the upload address: what it says about the PUT is in the description of the
+  // operation that gives the address, and of `upload_url` in its answer
   assert.deepEqual(Object.keys(contract.paths).filter((p) => /upload/i.test(p)), []);
+  const oneLine = (s: string | undefined) => (s ?? '').replace(/\s+/g, ' ');
+  assert.ok(
+    oneLine(contract.paths['/v1/assets']!.post!.description).includes('a client takes 204 alone as an upload that went through, and takes any other 2xx as an answer this service did not give'),
+    'the contract says what a client goes by',
+  );
+  assert.ok(oneLine(success('/v1/assets', 'post', '200')?.properties?.upload_url?.description).includes('A PUT that went through is answered 204 with no body.'), 'and what the address answers with');
   const put = () => api.uploadBytes(conn, 'https://core.invalid/made-up-upload-address?sig=made-up', new Blob(['made-up bytes']), 'image/webp');
-  assert.equal((await answered({ status: 204, body: '', type: 'text/plain' }, put)).ok, true);
-  for (const [what, answer] of Object.entries(NOT_THE_CORE)) assert.equal((await answered(answer, put)).ok, true, `a 200 with ${what} goes on to complete`);
-  // an answer that is no 2xx, and no answer at all, end the step as before
+  assert.deepEqual(await answered({ status: 204, body: '', type: 'text/plain' }, put), { ok: true, status: 204, data: null });
+  // any other 2xx is handed on as an answer that is not the core's: with a body of its own, or with none
+  for (const [what, answer] of Object.entries(NOT_THE_CORE)) {
+    assert.deepEqual(await answered(answer, put), { ok: false, status: 200, code: '', message: '' }, `a 200 with ${what}`);
+  }
+  for (const status of [201, 202, 206]) {
+    assert.deepEqual(await answered({ status, body: '', type: 'text/plain' }, put), { ok: false, status, code: '', message: '' }, `a ${status} without a body`);
+  }
+  // and the save it belongs to then waits, as after any other 2xx that is not the core's (the upload steps are `asset`)
+  assert.equal(verdict({ status: 200, code: '', at: 'asset' }), 'not_reached');
+  // an answer that is no 2xx ends the step as before
   assert.deepEqual(await answered({ status: 403, body: '<html>Forbidden</html>', type: 'text/html' }, put), { ok: false, status: 403, code: '', message: '' });
 });
 
