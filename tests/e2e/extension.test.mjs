@@ -632,14 +632,14 @@ test('E3 the core is still working on the same key (409): the save is kept and n
    with the place of the page's title as written there. */
 const GAVE_UP = {
   zh: '「{标题}」没存入。KeepEssence 那边一直没处理完。回到那一页，再存一次。',
-  en: '"{title}" wasn\'t saved. KeepEssence didn\'t finish in time. Go back to that page and save it again.',
+  en: '“{title}” wasn’t saved. KeepEssence didn’t finish in time. Go back to that page and save it again.',
 };
 
 /* extension#39: what is said on a page that cannot be saved (the browser's own pages, a file on this computer). The
    words are the user-experience review's (the ticket), as they must be handed to the notification. */
 const CANNOT_BE_SAVED = {
   zh: '这一页存不了。浏览器自己的页面（比如新标签页、设置、电脑上的文件）不能存入。',
-  en: 'This page can\'t be saved. The browser\'s own pages, such as a new tab, settings or a file on this computer, can\'t be saved.',
+  en: 'This page can’t be saved. The browser’s own pages, such as a new tab, settings or a file on this computer, can’t be saved.',
 };
 
 /** The browser does not give back what a notification says, so what is handed to it is noted on the way

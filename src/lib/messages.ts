@@ -61,8 +61,15 @@ export function toneOf(o: Outcome): Tone {
  * extension#39, for a save that is the second of one press (the selection of a page that was saved before), where one
  * sentence speaks for both:
  *   same     what is said when this save was already there too: it replaces the core's sentence for a duplicate;
- *   lead     what stands before the sentence when this save did not happen now, whether it waits or was not saved:
- *            it is given that sentence and returns the two as one.
+ *   lead      what stands before the sentence of a save that waits (in the queue, or for this browser to be
+ *             connected), and says what that sentence is about ("This page was already saved. Your selected text: "):
+ *             it is given that sentence and returns the two as one;
+ *   notSaved  the whole sentence when this save was not saved ("This page was already saved. Your selected text
+ *             wasn't saved: "): it is given the reason alone and returns the sentence. The core's "Not saved:
+ *             {reason}" is not used there: after a lead it would put two colons in a row, and without "not saved"
+ *             nobody could tell that the text did not go in (the user-experience review, on extension#39).
+ * A save that carries neither is said as ever. A save that was given up is never led: that is said minutes later, as
+ * a notification, where "this page was already saved" would only confuse.
  */
 export interface Said {
   done?: string;
@@ -70,6 +77,7 @@ export interface Said {
   added?: string;
   same?: string;
   lead?: (rest: string) => string;
+  notSaved?: (reason: string) => string;
 }
 
 /** `text` with what `said` puts before it, when it puts something there. */
@@ -85,6 +93,6 @@ export function sentenceInstead(o: Outcome, lang: Lang, rules: SharedRules | und
     return said.added && o.result.message_key === 'saved' ? `${plain} ${said.added}` : plain;
   }
   if (o.type === 'queued') return led(said, said.waiting ? `${plain} ${said.waiting}` : plain);
-  if (o.type === 'failed') return led(said, plain);
+  if (o.type === 'failed') return said.notSaved ? said.notSaved(o.reason) : plain;
   return plain;
 }

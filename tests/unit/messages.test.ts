@@ -177,7 +177,7 @@ test('a build that does not know saved_file_skipped_quota shows the core\'s own 
 
 /* extension#39: the selection of a page that was saved before is sent by itself, and one sentence speaks for the page
    and the selection. The words here stand in for the locale's; tests/unit/words.test.ts holds those. */
-const BOTH: Said = { done: 'PAGE THERE, TEXT SAVED.', same: 'BOTH THERE.', lead: (rest) => `PAGE THERE. ${rest}` };
+const BOTH: Said = { done: 'PAGE THERE, TEXT SAVED.', same: 'BOTH THERE.', lead: (rest) => `PAGE THERE. ${rest}`, notSaved: (reason) => `PAGE THERE, TEXT NOT SAVED: ${reason}` };
 const again = { type: 'answered', result: { status: 'duplicate', message_key: 'duplicate', message: 'Already saved. Nothing was added.' } } as const;
 
 test('the selection of a page saved before: saved, it is said with the page in one sentence; there already, one sentence says both were (extension#39)', () => {
@@ -189,13 +189,23 @@ test('the selection of a page saved before: saved, it is said with the page in o
   for (const o of [saved, again]) assert.notEqual(sentenceInstead(o, 'en', rules, SAVE_MESSAGES, BOTH), sentence(o, 'en', rules, SAVE_MESSAGES));
 });
 
-test('the selection of a page saved before, when it waits or is not saved: the sentence that is said about any such save, with the page before it (extension#39)', () => {
+test('the selection of a page saved before: when it waits, the sentence that is said about any save that waits, with the lead before it; when it is not saved, a sentence of its own with the reason alone, not the core\'s "Not saved:" (extension#39)', () => {
   for (const lang of ['zh', 'en'] as const) {
     const queued = sentence({ type: 'queued' }, lang, rules, SAVE_MESSAGES);
     assert.equal(sentenceInstead({ type: 'queued' }, lang, rules, SAVE_MESSAGES, BOTH), `PAGE THERE. ${queued}`);
     const failed = { type: 'failed', reason: 'the storage has no room' } as const;
-    assert.equal(sentenceInstead(failed, lang, rules, SAVE_MESSAGES, BOTH), `PAGE THERE. ${sentence(failed, lang, rules, SAVE_MESSAGES)}`);
+    // not saved: the sentence that is given the reason; the core's sentence for a failure ("Not saved: {reason}") is not in it
+    assert.equal(sentenceInstead(failed, lang, rules, SAVE_MESSAGES, BOTH), 'PAGE THERE, TEXT NOT SAVED: the storage has no room');
+    assert.ok(!sentenceInstead(failed, lang, rules, SAVE_MESSAGES, BOTH).includes(sentence(failed, lang, rules, SAVE_MESSAGES)));
+    // a failure is not led: with a lead and no sentence of its own, and with neither, the core's sentence is said as for any save
+    assert.equal(sentenceInstead(failed, lang, rules, SAVE_MESSAGES, { lead: (rest) => `PAGE THERE. ${rest}` }), sentence(failed, lang, rules, SAVE_MESSAGES));
+    assert.equal(sentenceInstead(failed, lang, rules, SAVE_MESSAGES, { done: 'x', same: 'y' }), sentence(failed, lang, rules, SAVE_MESSAGES));
+    // a save that waits is not given the sentence of one that was not saved
+    assert.ok(!sentenceInstead({ type: 'queued' }, lang, rules, SAVE_MESSAGES, BOTH).includes('NOT SAVED'));
   }
+  // the reason goes in as it is, whatever it holds: "$" followed by something is not a mark for anything here
+  const odd = 'costs $& and $1 and $$ and $` and $\' more';
+  assert.equal(sentenceInstead({ type: 'failed', reason: odd }, 'en', rules, SAVE_MESSAGES, BOTH), `PAGE THERE, TEXT NOT SAVED: ${odd}`);
   // never the words of a save that happened
   for (const o of [{ type: 'queued' }, { type: 'failed', reason: 'x' }] as const) {
     const s = sentenceInstead(o, 'en', rules, SAVE_MESSAGES, BOTH);

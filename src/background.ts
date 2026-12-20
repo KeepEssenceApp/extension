@@ -177,10 +177,11 @@ function retryLater(notBefore?: number): void {
 /** The core still answered 409 at the sixth try, ten minutes or more after the first: the save is given up. What is
     said is this extension's own sentence, not what came with the 409 (that is about the request and its key). It
     names the save (extension#39: `nameOf`), because it is said minutes after the press and mostly outside the page;
-    a save that has nothing to be named by gets the sentence without a name. */
-const gaveUp = (tabId: number | undefined, entry: PendingSave, said?: Said) => {
+    a save that has nothing to be named by gets the sentence without a name. Nothing is put before it, whatever
+    save it was: "this page was already saved" belongs to the moment of the press, not to a notification later. */
+const gaveUp = (tabId: number | undefined, entry: PendingSave) => {
   const name = nameOf(entry.request);
-  return say(tabId, 'failed', led(said, name ? t('gave_up_busy', name) : t('gave_up_busy_unnamed')));
+  return say(tabId, 'failed', name ? t('gave_up_busy', name) : t('gave_up_busy_unnamed'));
 };
 
 /** A queued save ended without being saved: never quietly. Nobody may be looking at the page it came from by now,
@@ -228,9 +229,16 @@ async function waits(entry: PendingSave, tabId: number | undefined, server: stri
 }
 
 /** extension#39. What is said about the selection of a page that was saved before, once it is sent by itself: one
-    sentence for the page and the selection together. Saved, or there already: a sentence of its own. Waiting or not
-    saved: "This page was already saved." and then the sentence that is said about any save that waits or fails. */
-const pageWasSaved = (): Said => ({ done: t('page_dup_text_saved'), same: t('page_dup_text_dup'), lead: (rest) => t('page_dup_then', rest) });
+    sentence for the page and the selection together. Saved, or there already: a sentence of its own. Waiting, in
+    the queue or for this browser to be connected: "This page was already saved. Your selected text: " and then the
+    sentence that is said about any save that waits. Not saved: "This page was already saved. Your selected text
+    wasn't saved: " and then the reason (lib/messages.ts, `lead` and `notSaved`). */
+const pageWasSaved = (): Said => ({
+  done: t('page_dup_text_saved'),
+  same: t('page_dup_text_dup'),
+  lead: (rest) => t('page_dup_then', rest),
+  notSaved: (reason) => t('page_dup_text_failed', reason),
+});
 
 /** From a finished request to the sentence. `said`: what the sentence says besides the core's (see sentenceInstead). */
 async function deliver(entry: PendingSave, tabId: number | undefined, server: string, said?: Said): Promise<void> {
@@ -257,7 +265,7 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
       await remove('credential', 'device');
       return notConnected(tabId, entry, server, said);
     case 'gave_up':
-      return gaveUp(tabId, entry, said);
+      return gaveUp(tabId, entry);
     case 'fail':
       return tell(tabId, { type: 'failed', reason: sent.reason }, server, said);
   }

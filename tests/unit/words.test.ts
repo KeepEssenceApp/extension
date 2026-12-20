@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { SAVE_MESSAGES } from '../../src/generated/contract.ts';
+import { led, sentence, sentenceInstead, type Said } from '../../src/lib/messages.ts';
 
 // A6 (Cheney, 2026-11-26): the user is not told that tags exist. Nothing the extension shows
 // (its name, its menus, its options page, its notifications, the sentences of saving) says 标签 or "tag".
@@ -102,15 +103,17 @@ test('nothing the English interface shows says "tier" (extension#17)', () => {
 // given up at the sixth 409 in a row. The words are the user-experience review's, on extension#13: `queued_busy` and
 // `gave_up_busy_unnamed` from comment 7865129796, `opt_queued_busy` from comment 7864967568 (its "N" is "$1" here, where
 // the number goes). extension#39: a save that is given up is now named in the sentence (`gave_up_busy`, held further
-// down); the sentence of extension#13 is what is said of a save that has nothing to be named by.
+// down). A save that has nothing to be named by gets `gave_up_busy_unnamed`, whose words are now those of
+// extension#39's comment 7877956771: such a save was not pressed on a web page, so the sentence of extension#13,
+// which sent the reader back to "that page", was not true of it.
 const BUSY_WORDS: Record<string, { zh_CN: string; en: string }> = {
   queued_busy: {
     zh_CN: '还没存入，排着队。KeepEssence 那边这会儿有点忙，好了就自动存入，不用再点。',
     en: 'Not saved yet, queued. KeepEssence is busy right now; it’ll be saved automatically as soon as it can. No need to press again.',
   },
   gave_up_busy_unnamed: {
-    zh_CN: '没存入。KeepEssence 那边一直没处理完，请回到那个网页再存一次。',
-    en: 'Not saved. KeepEssence didn’t finish handling it. Please go back to that page and save it again.',
+    zh_CN: '有一条没存入。KeepEssence 那边一直没处理完，请再存一次。',
+    en: 'One item wasn’t saved. KeepEssence didn’t finish in time. Please save it again.',
   },
   opt_queued_busy: { zh_CN: '有 $1 条排着队，会自动存入。', en: '$1 queued; they’ll be saved automatically.' },
 };
@@ -172,25 +175,133 @@ test('the options page says what the extension asks the browser for, in both loc
 
 // extension#39: on a page that was saved before, a press with text selected saves the selection by itself and says
 // one sentence about both. The words are the user-experience review's, taken from the ticket by program. The third
-// is the half sentence that stands before the sentence of a save that waits or was not saved: in Chinese that
-// sentence follows it directly, in English after one space ("$1" is where it goes).
+// (the ticket's comment 7877956771) stands before the sentence of a selection that waits, and says that what follows
+// is about the selected text: the page was saved, the text was not ("$1" is where that sentence goes). The fourth
+// (comment 7878056851) is the sentence of a selection that was not saved ("$1" is where the reason goes).
 const SELECTION_WORDS = {
   page_dup_text_saved: { zh_CN: '这一页之前存过了。选中的文字另存了一条。', en: 'This page was already saved. The selected text was saved as a new item.' },
   page_dup_text_dup: { zh_CN: '这一页和选中的文字之前都存过了，没有重复存。', en: 'This page and the selected text were already saved. Nothing was added.' },
 };
-const PAGE_WAS_SAVED = { zh_CN: '这一页之前存过了。', en: 'This page was already saved.' };
+const PAGE_THEN = { zh_CN: '这一页之前存过了。选中的文字：$1', en: 'This page was already saved. Your selected text: $1' };
+const TEXT_NOT_SAVED = { zh_CN: '这一页之前存过了。选中的文字没存入：$1', en: 'This page was already saved. Your selected text wasn’t saved: $1' };
 
 test('the sentences for a selection on a page that was saved before are in both locale files word for word (extension#39)', () => {
   for (const lang of ['zh_CN', 'en'] as const) {
     const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
     for (const [key, words] of Object.entries(SELECTION_WORDS)) assert.equal(messages[key]?.message, words[lang], `${lang} ${key}`);
-    assert.equal(messages.page_dup_then?.message, `${PAGE_WAS_SAVED[lang]}${lang === 'en' ? ' ' : ''}$1`, lang);
+    assert.equal(messages.page_dup_then?.message, PAGE_THEN[lang], lang);
+    assert.equal(messages.page_dup_text_failed?.message, TEXT_NOT_SAVED[lang], lang);
+    for (const key of ['page_dup_then', 'page_dup_text_failed']) assert.ok((messages[key]?.message ?? '').endsWith('$1') && (messages[key]?.message ?? '').split('$1').length === 2, `${lang} ${key}: the rest goes in once, at the end`);
     // both whole sentences begin with the page, as the half sentence does in Chinese; none of them says "tag"
-    for (const key of ['page_dup_text_saved', 'page_dup_text_dup', 'page_dup_then']) assert.ok(!mentionsTags(messages[key]?.message ?? ''), `${lang} ${key}`);
+    for (const key of ['page_dup_text_saved', 'page_dup_text_dup', 'page_dup_then', 'page_dup_text_failed']) assert.ok(!mentionsTags(messages[key]?.message ?? ''), `${lang} ${key}`);
     // the sentence for the other way of doing it (say that the selection was not saved, and to right-click it) is not
     // among the words: the selection is saved
     for (const [key, m] of Object.entries(messages)) assert.ok(!/选中的文字没有另存|The selected text was not saved/.test(m.message ?? ''), `${lang} ${key}`);
   }
+});
+
+/* extension#39 (comment 7877956771): every sentence that comes out when the selection of a page that was saved before
+   did not go in now, whole, as a person reads it. They are put together here as the extension does it (background.ts,
+   `pageWasSaved`; lib/messages.ts for which sentence is used when). Seven come out:
+     the selection waits (four): the locale's `page_dup_then`, with the sentence that is said of any save that waits
+       where "$1" is: offline, the core busy, an answer that is not the core's, this browser not connected;
+     the selection was not saved (three): the locale's `page_dup_text_failed`, with the reason alone where "$1" is:
+       the core gave no reason, the queue is full, the core gave a reason. The core's sentence for a failure,
+       "Not saved: {reason}", is not used there (comment 7878056851); the contract and the core are as they were.
+   The reasons are the ones the extension has; the last one stands for a reason the core gave, and is made up.
+   A save that was given up is not among them: nothing is put before its sentence (the case after this one). */
+const JOINED = {
+  zh_CN: {
+    offline: '这一页之前存过了。选中的文字：还没存入，排着队，联网后自动存入。',
+    busy: '这一页之前存过了。选中的文字：还没存入，排着队。KeepEssence 那边这会儿有点忙，好了就自动存入，不用再点。',
+    notCore: '这一页之前存过了。选中的文字：还没存入，排着队。现在连不上 KeepEssence，连上后自动存入，不用再点。',
+    notConnected: '这一页之前存过了。选中的文字：还没存入，排着队。这个浏览器还没接入，接入后自动存入。',
+    queueFull: '这一页之前存过了。选中的文字没存入：排着队的太多了，先联网让它们存入',
+    status: '这一页之前存过了。选中的文字没存入：KeepEssence 那边出了点问题（500）',
+    coreReason: '这一页之前存过了。选中的文字没存入：这段文字太长了。',
+  },
+  en: {
+    offline: 'This page was already saved. Your selected text: Not saved yet. Queued, and it will be saved when you are back online.',
+    busy: 'This page was already saved. Your selected text: Not saved yet, queued. KeepEssence is busy right now; it’ll be saved automatically as soon as it can. No need to press again.',
+    notCore: 'This page was already saved. Your selected text: Not saved yet, queued. KeepEssence can’t be reached right now; it’ll be saved automatically once it can. No need to press again.',
+    notConnected: 'This page was already saved. Your selected text: Not saved yet, queued. This browser isn’t connected; it’ll be saved once you connect.',
+    queueFull: 'This page was already saved. Your selected text wasn’t saved: too many are queued; go online so they can be saved',
+    status: 'This page was already saved. Your selected text wasn’t saved: something went wrong at KeepEssence (500)',
+    coreReason: 'This page was already saved. Your selected text wasn’t saved: This text is too long.',
+  },
+};
+
+test('a selection on a page that was saved before, when it waits or is not saved: each whole sentence, in Chinese and in English (extension#39)', () => {
+  for (const [locale, lang] of [['zh_CN', 'zh'], ['en', 'en']] as const) {
+    const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+    /* as the browser's own getMessage does for these entries: "$1" is where the one substitution goes */
+    const t = (key: string, sub = '') => (messages[key]?.message ?? key).split('$1').join(sub);
+    const said: Said = { done: t('page_dup_text_saved'), same: t('page_dup_text_dup'), lead: (rest) => t('page_dup_then', rest), notSaved: (reason) => t('page_dup_text_failed', reason) };
+    const notSaved = (reason: string) => sentenceInstead({ type: 'failed', reason }, lang, undefined, SAVE_MESSAGES, said);
+    const whole = {
+      offline: sentenceInstead({ type: 'queued' }, lang, undefined, SAVE_MESSAGES, said),
+      busy: led(said, t('queued_busy')),
+      notCore: led(said, t('queued_not_core')),
+      notConnected: led(said, t('not_connected')),
+      queueFull: notSaved(t('why_queue_full')),
+      status: notSaved(t('why_status', '500')),
+      coreReason: notSaved(locale === 'zh_CN' ? '这段文字太长了。' : 'This text is too long.'),
+    };
+    assert.deepEqual(whole, JOINED[locale]);
+    // no two colons in a row: the core's "Not saved:" is not said after "Your selected text:"
+    for (const s of Object.values(whole)) assert.ok(!/：没存入：|: Not saved:/.test(s), s);
+    // a selection that was not saved says so in words; one that waits says that it is not saved yet
+    for (const s of [whole.queueFull, whole.status, whole.coreReason]) assert.ok(s.includes(locale === 'zh_CN' ? '选中的文字没存入：' : 'Your selected text wasn’t saved: '), s);
+    for (const s of [whole.offline, whole.busy, whole.notCore, whole.notConnected]) assert.ok(s.includes(locale === 'zh_CN' ? '选中的文字：还没存入，排着队' : 'Your selected text: Not saved yet'), s);
+    // the same refusal of a save that stands by itself is said as ever, with the core's "Not saved:"
+    const alone = { type: 'failed', reason: t('why_status', '500') } as const;
+    assert.equal(sentenceInstead(alone, lang, undefined, SAVE_MESSAGES), locale === 'zh_CN' ? '没存入：KeepEssence 那边出了点问题（500）' : 'Not saved: something went wrong at KeepEssence (500)');
+    assert.equal(sentenceInstead(alone, lang, undefined, SAVE_MESSAGES, { done: 'x', waiting: 'y' }), sentence(alone, lang, undefined, SAVE_MESSAGES));
+  }
+});
+
+/* extension#39 (comment 7878093079): a save that was given up is said by itself, whatever save it was. It is a
+   notification, minutes after the press; "this page was already saved" before it would only confuse. So the sentence
+   is `gave_up_busy` with the name, or `gave_up_busy_unnamed`, whole, and nothing of the two sentences about a page
+   that was saved before stands in front of it. */
+test('a save that was given up is said by itself: nothing about the page having been saved before is put in front of it, in Chinese and in English (extension#39)', async () => {
+  const { nameOf } = await import('../../src/lib/items.ts');
+  const background = read('background.ts');
+  const gaveUp = background.slice(background.indexOf('const gaveUp = '), background.indexOf('};', background.indexOf('const gaveUp = ')));
+  assert.match(gaveUp, /^const gaveUp = \(tabId: number \| undefined, entry: PendingSave\) => \{/, 'it is not handed anything to say besides');
+  assert.ok(gaveUp.includes("say(tabId, 'failed', name ? t('gave_up_busy', name) : t('gave_up_busy_unnamed'))") && !gaveUp.includes('led(') && !gaveUp.includes('said'), gaveUp);
+  assert.ok(background.includes("case 'gave_up':\n      return gaveUp(tabId, entry);\n"), 'the press that ends so says it the same way');
+  // the selection of a page, as it is sent by itself: what is said when it is given up, whole
+  const selection = { kind: 'text', text: 'made-up words', url: 'https://example.com/a', title: '把定时任务做成幂等的七种写法' } as const;
+  for (const locale of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+    const t = (key: string, sub = '') => (messages[key]?.message ?? key).split('$1').join(sub);
+    const name = nameOf(selection);
+    const whole = name ? t('gave_up_busy', name) : t('gave_up_busy_unnamed');
+    assert.equal(whole, locale === 'zh_CN' ? '「把定时任务做成幂等的七种写法」没存入。KeepEssence 那边一直没处理完。回到那一页，再存一次。' : '“把定时任务做成幂等的七种写法” wasn’t saved. KeepEssence didn’t finish in time. Go back to that page and save it again.');
+    for (const s of [whole, t('gave_up_busy_unnamed')]) for (const key of ['page_dup_then', 'page_dup_text_failed']) assert.ok(!s.startsWith(t(key).slice(0, 8)), `${locale}: ${s}`);
+  }
+});
+
+/* extension#39 (comment 7877956771, its fourth point): the English sentences this ticket added or changed have the
+   curly apostrophes and quotation marks of every other English sentence of the extension. Two of them were written
+   on the ticket with straight ones, typed by hand; the review asked for the curly ones. Only this ticket's
+   sentences are looked at here. */
+const OF_THIS_TICKET = ['page_dup_text_saved', 'page_dup_text_dup', 'page_dup_then', 'page_dup_text_failed', 'gave_up_busy', 'gave_up_busy_unnamed', 'not_web', 'opt_how_nokey_hint', 'opt_queued_connect', 'opt_privacy'];
+
+test('the sentences of this ticket have no straight apostrophe and no straight quotation mark; the English ones have the curly ones (extension#39)', () => {
+  for (const locale of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+    for (const key of OF_THIS_TICKET) {
+      const message = messages[key]?.message ?? '';
+      assert.ok(message, `${locale} ${key}`);
+      assert.ok(!/['"]/.test(message), `${locale} ${key}: ${message}`);
+    }
+  }
+  const en = JSON.parse(read('_locales/en/messages.json')) as Record<string, { message?: string }>;
+  assert.equal(en.gave_up_busy?.message, '“$1” wasn’t saved. KeepEssence didn’t finish in time. Go back to that page and save it again.');
+  assert.equal(en.gave_up_busy_unnamed?.message, 'One item wasn’t saved. KeepEssence didn’t finish in time. Please save it again.');
+  assert.equal((en.not_web?.message ?? '').split('’').length - 1, 3, 'can’t, browser’s, can’t');
 });
 
 // extension#39: a press before this browser is connected puts the save in the queue and opens the options page. The
@@ -223,10 +334,11 @@ test('the sentence for saves that wait for this browser to be connected is in bo
 // extension#39: what is said when what was pressed on cannot be saved because its address is not a web address. It
 // was "Not saved: this is not a web page"; it is now a sentence of its own that says which pages those are. It is
 // said on a file on this computer too (tests/unit/items.test.ts), so it is the wording that names the file. The words
-// are the user-experience review's, taken from the ticket's comment by program; the apostrophes are as written there.
+// are the user-experience review's, taken from the ticket's comment by program; the apostrophes are the curly ones
+// of every other English sentence here (the review, comment 7877956771: the straight ones were typed by hand).
 const CANNOT_BE_SAVED = {
   zh_CN: '这一页存不了。浏览器自己的页面（比如新标签页、设置、电脑上的文件）不能存入。',
-  en: 'This page can\'t be saved. The browser\'s own pages, such as a new tab, settings or a file on this computer, can\'t be saved.',
+  en: 'This page can’t be saved. The browser’s own pages, such as a new tab, settings or a file on this computer, can’t be saved.',
 };
 
 test('the sentence for a page that cannot be saved is in both locale files word for word (extension#39)', () => {
@@ -246,10 +358,10 @@ test('the sentence for a page that cannot be saved is in both locale files word 
 // notification, and "Not saved." alone did not say what. The words are the user-experience review's, taken from the
 // ticket's comment by program ("$1" is where the name goes: the title of the page, cut at 30 characters; without a
 // title, the host of the address; tests/unit/items.test.ts holds how the name is made). The quotation marks and the
-// apostrophes are as written there.
+// apostrophes are the curly ones of every other English sentence here (comment 7877956771).
 const GAVE_UP = {
   zh_CN: '「{标题}」没存入。KeepEssence 那边一直没处理完。回到那一页，再存一次。',
-  en: '"{title}" wasn\'t saved. KeepEssence didn\'t finish in time. Go back to that page and save it again.',
+  en: '“{title}” wasn’t saved. KeepEssence didn’t finish in time. Go back to that page and save it again.',
 };
 
 test('the sentence for a save that was given up names it, in both locale files word for word: a long title is cut, and without a title it is the host (extension#39)', async () => {

@@ -6,7 +6,10 @@
    of the page and of the text:
      the text was saved            one sentence of its own;
      the text was there too        one sentence of its own;
-     the text waits, or is refused "This page was already saved." and then the sentence that any such save gets.
+     the text waits                "This page was already saved. Your selected text:" and then the sentence that
+                                   any save that waits gets;
+     the text is refused           "This page was already saved. Your selected text wasn't saved:" and then the
+                                   reason alone (not the core's "Not saved:" and the reason).
    Without a selection nothing changes, and a page that is new is saved with its selection as before.
 
    The words are the user-experience review's (the ticket), held here as they must come out on the page. Everything
@@ -27,9 +30,12 @@ const say = (key) => contract['x-shared-rules'].save_messages[key][lang];
 
 const TEXT_SAVED = { zh: '这一页之前存过了。选中的文字另存了一条。', en: 'This page was already saved. The selected text was saved as a new item.' };
 const BOTH_THERE = { zh: '这一页和选中的文字之前都存过了，没有重复存。', en: 'This page and the selected text were already saved. Nothing was added.' };
-const PAGE_THERE = { zh: '这一页之前存过了。', en: 'This page was already saved.' };
-/** the half sentence about the page, then the sentence about the text: nothing between them in Chinese, one space in English */
-const pageThereThen = (rest) => `${PAGE_THERE[lang]}${lang === 'en' ? ' ' : ''}${rest}`;
+const PAGE_THEN = { zh: '这一页之前存过了。选中的文字：$1', en: 'This page was already saved. Your selected text: $1' };
+const TEXT_NOT_SAVED = { zh: '这一页之前存过了。选中的文字没存入：$1', en: 'This page was already saved. Your selected text wasn’t saved: $1' };
+/** what is said about the page and that the rest is about the selected text, then the sentence of a save that waits */
+const pageThereThen = (rest) => PAGE_THEN[lang].split('$1').join(rest);
+/** what is said about the page and that the selected text was not saved, then the reason */
+const textNotSaved = (reason) => TEXT_NOT_SAVED[lang].split('$1').join(reason);
 
 async function sw() {
   await options.evaluate(() => chrome.runtime.sendMessage({ type: 'ke-ping' }).catch(() => {}));
@@ -154,6 +160,16 @@ test('the words of this build are the settled ones (extension#39)', T, async () 
   assert.equal(await word('page_dup_text_saved'), TEXT_SAVED[lang]);
   assert.equal(await word('page_dup_text_dup'), BOTH_THERE[lang]);
   assert.equal(await word('page_dup_then', 'X'), pageThereThen('X'));
+  assert.equal(await word('page_dup_text_failed', 'X'), textNotSaved('X'));
+});
+
+/* What goes where "$1" is comes from outside: a reason the core gave, the title of a page. The browser puts it in
+   as it is: "$" followed by something is a mark only in the sentence of the locale file, not in what is put into it. */
+test('what is put into a sentence is shown as it is, also when it holds "$" and what a replacement would take for a mark (extension#39)', T, async () => {
+  const odd = 'a $& b $1 c $$ d $` e $\' f $2 g';
+  assert.equal(await word('page_dup_text_failed', odd), textNotSaved(odd));
+  assert.equal(await word('page_dup_then', odd), pageThereThen(odd));
+  assert.ok((await word('gave_up_busy', odd)).includes(odd), 'the name of a save that was given up');
 });
 
 test('unchanged: a new page is saved with its selection in it; a page saved before, with nothing selected, says only that it was saved before', T, async () => {
@@ -241,10 +257,10 @@ for (const [what, answer, own] of [
   });
 }
 
-test('the page was saved before and the core refuses the text: "this page was already saved", then "not saved" with the core\'s reason; nothing waits (extension#39)', T, async () => {
+test('the page was saved before and the core refuses the text: "this page was already saved, your selected text wasn\'t saved:", then the core\'s reason alone; nothing waits (extension#39)', T, async () => {
   const { page, pageUrl } = await savedBefore('/saved-before-text-refused');
   await selectOwnWords(page, 'refused');
-  const reason = lang === 'zh' ? '编造的原因：这段字存不了。' : 'A made-up reason: this text cannot be saved.';
+  const reason = lang === 'zh' ? '这段字存不了（编造的原因）。' : 'This text cannot be saved (a made-up reason).';
   let seen;
   try {
     onlyTheSecondSave({ status: 400, type: 'application/json', body: JSON.stringify({ error: { code: 'bad_request', message: reason } }) });
@@ -252,7 +268,9 @@ test('the page was saved before and the core refuses the text: "this page was al
   } finally {
     backend.fake.state.inFront = null;
   }
-  assert.deepEqual(seen, [pageThereThen(say('failed').replace('{reason}', reason))]);
+  assert.deepEqual(seen, [textNotSaved(reason)]);
+  assert.notEqual(seen[0], say('failed').replace('{reason}', reason), 'not the sentence of a save that stands by itself');
+  assert.ok(!/：没存入：|: Not saved:/.test(seen[0]), 'the core\'s "Not saved:" is not put after another colon');
   assert.equal((await queued(pageUrl)).length, 0, 'a refusal is final: nothing waits');
   assert.deepEqual((await atTheCore(pageUrl)).map((i) => i.kind), ['link']);
   assert.deepEqual(await wouldNotify(), []);
