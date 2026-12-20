@@ -2,7 +2,7 @@
    nothing is imported that could start one.
 
    A browser set to Traditional Chinese does not fall back from zh_TW to zh_CN: with no zh_TW it shows the default
-   language, English (docs/pitfalls.md, line 22, the entry on `zh_TW`). So the build copies zh_CN as zh_TW
+   language, English (docs/pitfalls.md, line 23, the entry on `zh_TW`). So the build copies zh_CN as zh_TW
    (build.mjs, line 130: `cpSync(at('src/_locales/zh_CN'), join(out, '_locales/zh_TW'), …)`). Nothing held that
    copy until now: a build that stopped making it, or made it from something else, would have shown English, or
    other words, to those users without a red anywhere.
