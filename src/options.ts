@@ -178,6 +178,9 @@ $('server-save').addEventListener('click', () => {
 /* ---------------------------------------------------------------- start */
 
 let checked = ''; // the credential last checked with the core, so a stored change does not ask again
+/* extension#55. The connection this page last showed: the credential it is connected with, '' when it shows none
+   (not connected, or the address may not be reached), null before the first look. */
+let shown: string | null = null;
 
 async function init(): Promise<void> {
   const server = await serverAddress();
@@ -194,7 +197,17 @@ async function init(): Promise<void> {
   show($('queued-line'), stored.credential && waiting ? t(waitsForCore(stored.queue) ? 'opt_queued_busy' : 'opt_queued', String(waiting)) : null);
   $('server-line').textContent = $('connect-server-line').textContent = t('opt_server_at', server);
 
-  if (!(await mayReach(server))) {
+  const reach = await mayReach(server);
+  /* extension#55. The line under "Disconnect" ("Not disconnected: …") is about the connection the button was pressed
+     for. Once that is no longer the connection this page shows (not connected any more, connected again, another
+     address, the address no longer allowed) the line is taken away, here, where the page follows what is stored.
+     Before, it went only at the next press, so it could stand beside "Connected" of a connection made after it. A
+     change that leaves the connection as it is (the queue, the name) leaves the line. */
+  const connection = reach ? (stored.credential ?? '') : '';
+  if (connection !== shown) show($('disconnect-error'), null);
+  shown = connection;
+
+  if (!reach) {
     attempt++;
     current = null;
     $('grant-line').textContent = t('opt_server_grant', server);
