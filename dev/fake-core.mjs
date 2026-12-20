@@ -232,7 +232,12 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
          refusal is not kept under the Idempotency-Key, so the same key saves once the bytes are stored. */
       if (asset?.over_quota) return send(res, 400, { error: { code: 'bad_request', message: NO_ROOM[r.kind === 'image' ? 'image' : 'file'][lang] } });
       if (asset && !asset.stored) return fail(req, res, 400, 'bad_request'); // the bytes have not arrived
-      const twin = r.kind === 'link' ? state.items.find((i) => i.request.kind === 'link' && i.request.url === r.url) : null;
+      /* As the core does: a link saved again is a duplicate by its address, a text saved again by its words (the core
+         compares a fingerprint of the trimmed text; here the trimmed text itself). */
+      const twin =
+        r.kind === 'link' ? state.items.find((i) => i.request.kind === 'link' && i.request.url === r.url)
+        : r.kind === 'text' ? state.items.find((i) => i.request.kind === 'text' && i.request.text.trim() === r.text.trim())
+        : null;
       if (twin) answer = { status: 200, body: result('duplicate', 'duplicate', lang, { item_id: twin.id }) };
       else {
         const item = { id: 'item_' + randomBytes(6).toString('hex'), request: r, created_at: new Date().toISOString(), device_id: d.id };

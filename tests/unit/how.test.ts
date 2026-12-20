@@ -6,6 +6,10 @@ import { howLines } from '../../src/lib/how.ts';
 // extension#24: what the options page says about how to save, with a keyboard shortcut and without one, in both
 // languages, word for word. The words without a shortcut are the user-experience review's; punctuation and
 // quotation marks count: one character changed here is a change of wording, and that needs a new ruling, not an edit.
+// extension#39: the small line names the way as the browser's menu has it. The menu has "Extensions › Manage
+// extensions", and "Keyboard shortcuts" is on the left of that page, not in the menu. In Chinese the two browsers
+// name both places differently, so the one sentence gives Chrome's names, each with Edge's in brackets. The whole
+// Chinese sentence is the user-experience review's (the ticket's comment 7877956771).
 type Lang = 'en' | 'zh_CN';
 const catalogue = (lang: Lang) =>
   JSON.parse(readFileSync(new URL(`../../src/_locales/${lang}/messages.json`, import.meta.url), 'utf8')) as Record<string, { message: string }>;
@@ -22,11 +26,11 @@ const WITH_A_KEY: Record<Lang, string> = {
 const WITHOUT_A_KEY: Record<Lang, { lead: string; hint: string }> = {
   zh_CN: {
     lead: '点工具栏上的 KeepEssence 按钮：存入当前网页；有选中的文字时一起存入。在网页、选中的文字、链接或图片上点右键：存入它。存入了、之前存过，或者没存入，页面右下角都会说一句。',
-    hint: '快捷键还没设上。在浏览器的「扩展程序 › 键盘快捷键」里可以给它设一个。',
+    hint: '快捷键还没设上。打开浏览器的「管理扩展程序」（Edge 是「管理扩展」），点左边的「键盘快捷键」（Edge 是「键盘快捷方式」），给它设一个。',
   },
   en: {
     lead: 'Click the KeepEssence button in the toolbar: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you.',
-    hint: 'No keyboard shortcut is set. You can set one in the browser under Extensions › Keyboard shortcuts.',
+    hint: 'No keyboard shortcut is set. Open Extensions › Manage extensions in the browser menu, then choose Keyboard shortcuts on the left to set one.',
   },
 };
 
@@ -55,6 +59,25 @@ test('without a shortcut the sentence is the one with a shortcut less its clause
     assert.equal(how.split(clause).length, 2, `${lang}: the clause of the shortcut is in the sentence once`);
     assert.equal(messages.opt_how_nokey?.message, how.replace(clause, ''), lang);
   }
+});
+
+test('the small line no longer says the shortcuts are in the browser\'s menu (extension#39)', () => {
+  for (const lang of ['zh_CN', 'en'] as const) {
+    const hint = catalogue(lang).opt_how_nokey_hint?.message ?? '';
+    assert.equal(hint, WITHOUT_A_KEY[lang].hint);
+    assert.ok(!hint.includes('「扩展程序 › 键盘快捷键」') && !hint.includes('Extensions › Keyboard shortcuts'), lang);
+  }
+});
+
+test('in Chinese the small line names both places as Chrome has them and, in brackets, as Edge has them, in one sentence for both browsers; the English one is as it was (extension#39)', () => {
+  const zh = catalogue('zh_CN').opt_how_nokey_hint?.message ?? '';
+  assert.equal(zh, '快捷键还没设上。打开浏览器的「管理扩展程序」（Edge 是「管理扩展」），点左边的「键盘快捷键」（Edge 是「键盘快捷方式」），给它设一个。');
+  // each place by Chrome's name, then by Edge's, once
+  for (const place of ['「管理扩展程序」（Edge 是「管理扩展」）', '「键盘快捷键」（Edge 是「键盘快捷方式」）']) assert.equal(zh.split(place).length, 2, place);
+  // nothing is left of the sentence that named Chrome only, nor of the one that had one "里" inside another
+  for (const old of ['扩展程序 ›', '再点左边的', '里，左边的', '里可以给它设一个']) assert.ok(!zh.includes(old), old);
+  assert.equal(catalogue('en').opt_how_nokey_hint?.message, 'No keyboard shortcut is set. Open Extensions › Manage extensions in the browser menu, then choose Keyboard shortcuts on the left to set one.');
+  assert.ok(!/Edge/.test(catalogue('en').opt_how_nokey_hint?.message ?? ''), 'the English sentence does not tell the browsers apart');
 });
 
 test('nothing is left of "or press: no shortcut set": no entry is put where the key goes (extension#24)', () => {

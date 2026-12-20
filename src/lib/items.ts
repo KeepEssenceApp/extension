@@ -76,7 +76,7 @@ export function menuTarget(info: MenuInfo, tab: TabLike, selection?: string): Me
     case 'save-selection': {
       const text = clip(selection, TEXT_MAX) ?? clip(info.selectionText, TEXT_MAX);
       if (!text) return { what: 'none', why: 'nothing' };
-      return { what: 'request', request: compact({ kind: 'text', text, url: origin, title, entry }) };
+      return { what: 'request', request: selectionRequest(text, origin, title, entry) };
     }
     case 'save-link': {
       if (!isWeb(info.linkUrl)) return { what: 'none', why: 'not_web' };
@@ -88,6 +88,37 @@ export function menuTarget(info: MenuInfo, tab: TabLike, selection?: string): Me
     }
     default:
       return { what: 'none', why: 'nothing' };
+  }
+}
+
+/** A selection saved by itself: the text, with the page it stands on as where it came from. */
+const selectionRequest = (text: string, url: string | undefined, title: string | undefined, entry: string | undefined): SaveRequest =>
+  compact({ kind: 'text', text, url, title, entry });
+
+/** extension#39. The button and the key save the page with the selection in it (`pageRequest`). When the page was
+    saved before, the core adds nothing of that request, the selection neither. The selection is then saved by
+    itself, as the right-click menu saves it: this is that request, made from the page's. `entry` stays what was
+    pressed. null: the request is not a page with a selection. */
+export function selectionOf(page: SaveRequest): SaveRequest | null {
+  return page.kind === 'link' && page.text ? selectionRequest(page.text, page.url, page.title, page.entry) : null;
+}
+
+const NAME_MAX = 30;
+
+/** extension#39. What a save is called when the user has to be told which one it was (a save that was given up:
+    nobody may be looking at its page by then): the title of the page it was pressed on, also for a selection or a
+    picture of that page; a title longer than 30 characters is cut there, with "…" after it. Without a title: the
+    host of the save's address (`example.com`). '' when it has neither. */
+export function nameOf(request: SaveRequest): string {
+  const title = (request.title ?? '').trim();
+  if (title) {
+    const chars = [...title]; // whole characters: a sign made of two code units is not cut in half
+    return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX).join('').trimEnd()}…` : title;
+  }
+  try {
+    return request.url ? new URL(request.url).hostname : '';
+  } catch {
+    return '';
   }
 }
 
