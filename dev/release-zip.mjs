@@ -65,8 +65,9 @@ export function packageRelease(version) {
    (extension#22, extension#38, extension#43; the words are the user-experience review's). The steps are Chrome's;
    where Edge differs, a sentence follows at once. The extension is in no store, so the release page is where a
    person learns it, and a browser never updates an extension that was loaded unpacked: the page of every version
-   has to say so. README.md ("装上") says the same, word for word; tests/unit/release-zip.test.ts holds the two
-   together. */
+   has to say so. README.md ("装上") says the same, word for word, from step 2 on; its step 1 does not say
+   "below" but makes the file's name the link to it (extension#28). tests/unit/release-zip.test.ts holds the two
+   together, and each first step to its own words. */
 export const INSTALL_NOTES = {
   zh: {
     steps: [

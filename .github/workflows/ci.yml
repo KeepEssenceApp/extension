@@ -39,7 +39,7 @@ jobs:
       # The release page of every version says how to install the ZIP (the same plugin's generateNotes step).
       # Print what it will say, and fail when either language has lost one of the three things it must say:
       # developer mode and loading it unpacked, the step that connects it, and that it does not update itself.
-      # (The whole text, word for word, and README.md saying the same, are held by tests/unit/release-zip.test.ts.)
+      # (The whole text, word for word, and README.md saying the same from step 2 on, are held by tests/unit/release-zip.test.ts.)
       - name: release page drill
         run: |
           node dev/release-zip.mjs --notes | tee notes.md
