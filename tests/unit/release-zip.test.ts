@@ -128,32 +128,36 @@ test('.releaserc.json runs the check before anything is published, on the file i
    `generateNotes` step of this plugin), so no release page is edited by hand.
    The words are the user-experience review's. Steps 1 to 3 are extension#22's. Steps 5 and 6 and the paragraph about
    updating are extension#38's, taken from the ticket by program. Step 4 is extension#38's up to the folder to choose;
-   its last two sentences (which folder it is, and what to do when the browser cannot find the manifest) say what the
-   review asked for without saying how many levels the ZIP unpacks to, and their wording is listed on extension#38 for
-   the review to read. Punctuation and quotation marks count: one character changed here is a change of wording, and
-   that needs a new ruling, not an edit. */
+   the sentence that says which folder it is was written with extension#38 and listed there for the review to read.
+   extension#43: the steps are Chrome's, and where Edge differs the review's words follow at once: a sentence in
+   steps 3 and 6 and in the paragraph about updating, and in step 4 Edge's name for the button inside the brackets
+   that give the other name (EDGE below holds each one, taken from that ticket and from the review's answer on its
+   pull request by program); step 4's last sentence, for a folder chosen one level off, is that ticket's too and
+   quotes no browser. The apostrophes are the curly ones throughout (the review, on the pull request). Punctuation and
+   quotation marks count: one character changed here is a change of wording, and that needs a new ruling, not an
+   edit. */
 const SETTLED = {
   zh: {
     steps: [
       '1. 下载下面的 `keepessence-extension.zip`，解压到一个以后不会删的文件夹。',
       '2. 在浏览器地址栏打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`）。',
-      '3. 打开右上角的「开发者模式」。',
-      '4. 开了「开发者模式」后，上面会多出一排按钮。点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」），选刚才解压出来的那个文件夹。要选的是打开后直接能看到 `manifest.json` 的那个文件夹。浏览器要是说「清单文件缺失或不可读取」，是选错了文件夹：往里或往外换一层再选，不用重新下载。',
+      '3. 打开右上角的「开发者模式」。（Edge 上叫「开发人员模式」，开关在页面左下角。）',
+      '4. 开了「开发者模式」后，上面会多出一排按钮。点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」，Edge 上是「加载解压缩的扩展」），选刚才解压出来的那个文件夹。要选的是打开后直接能看到 `manifest.json` 的那个文件夹。浏览器说加载不了，就是选错了一层：往里或往外换一层再选，不用重新下载。',
       '5. 浏览器会自己打开扩展的选项页，上面有一个短码。点「打开 KeepEssence」（没登录会先让你登录），在打开的页面上核对短码，点「允许」。',
-      '6. 看工具栏右边有没有 KeepEssence 的按钮。没有，就点拼图图标，在「存入到 KeepEssence」右边点一下图钉。以后点这个按钮一下，就存入当前网页。',
+      '6. 看工具栏右边有没有 KeepEssence 的按钮。工具栏上没看到它，就点拼图图标，在「存入到 KeepEssence」旁边点一下图钉。Edge 上一定要做这一步。以后点这个按钮一下，就存入当前网页。',
     ],
-    update: '这样装的扩展不会自己更新。出新版时：再下载，解压到同一个文件夹（盖掉旧的），回到第 2 步那一页，在「存入到 KeepEssence」那张卡片的右下角点圆箭头（鼠标放上去显示「重新加载」）。卡片上的版本号变了就是更新好了，不用重新接入。扩展的选项页开着的话会被关掉，这是正常的。',
+    update: '这样装的扩展不会自己更新。出新版时：再下载，解压到同一个文件夹（盖掉旧的），回到第 2 步那一页，在「存入到 KeepEssence」那张卡片的右下角点圆箭头（鼠标放上去显示「重新加载」）。（Edge 上是一个写着「重新加载」的按钮。）卡片上的版本号变了就是更新好了，不用重新接入。扩展的选项页开着的话会被关掉，这是正常的。',
   },
   en: {
     steps: [
       '1. Download `keepessence-extension.zip` below and unpack it into a folder you will keep.',
       '2. Open `chrome://extensions` in the address bar (`edge://extensions` in Edge, `brave://extensions` in Brave).',
-      '3. Switch on “Developer mode” at the top right.',
-      '4. Click “Load unpacked” and choose the folder you just unpacked. Pick the folder that shows `manifest.json` as soon as you open it. If the browser says the manifest file is missing or unreadable, you chose the wrong folder: go one level in or one level out and choose again. You do not need to download it again.',
+      '3. Switch on “Developer mode” at the top right. (In Edge the switch is at the bottom left.)',
+      '4. Click “Load unpacked” and choose the folder you just unpacked. Pick the folder that shows `manifest.json` as soon as you open it. If the browser says it can’t load it, you picked the wrong level: choose the folder one level in or out. No need to download again.',
       '5. The browser opens the extension’s options page by itself, showing a short code. Press “Open KeepEssence” (you are asked to sign in first if you aren’t), check the short code on the page that opens, and press Allow.',
-      '6. Look for the KeepEssence button at the right of the toolbar. If it isn’t there, click the puzzle-piece icon and press the pin next to “Save to KeepEssence”. From then on, one click on that button saves the page you are on.',
+      '6. Look for the KeepEssence button at the right of the toolbar. If it isn’t on the toolbar, click the puzzle icon and pin “Save to KeepEssence”. In Edge you always need this step. From then on, one click on that button saves the page you are on.',
     ],
-    update: 'An extension installed this way does not update itself. For a new version: download it again, unpack it into the same folder (replacing the old files), go back to the page from step 2 and click the round arrow at the bottom right of the “Save to KeepEssence” card (hovering over it shows “Reload”). When the version number on the card changes, the update is done; you do not need to connect again. If the extension’s options page was open it is closed, which is expected.',
+    update: 'An extension installed this way does not update itself. For a new version: download it again, unpack it into the same folder (replacing the old files), go back to the page from step 2 and click the round arrow at the bottom right of the “Save to KeepEssence” card (hovering over it shows “Reload”). (In Edge it is a button that says Reload.) When the version number on the card changes, the update is done; you do not need to connect again. If the extension’s options page was open it is closed, which is expected.',
   },
 };
 const readme = () => readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
@@ -187,31 +191,86 @@ test('every release page says how to install, in the settled words: the steps an
 
 /* The text that a release writes about installing is held whole: its length and its digest, so that not one
    character of it moves without this case saying so (extension#28). extension#38 changed steps 4 to 6 and the
-   paragraph about updating, so the two values are those of the new text. The pages of v1.2.6 and v1.2.7 carry the
-   text as it was before (1845 bytes, sha256 03be8773182e2828b71d6dd37163dae9fb49e6eccbb3fd7379b5c0aeb5dbb29a; read
-   back from GitHub on 2026-12-19 and compared by program) and stay as they were published: a page that is out is
-   not edited to follow. */
-test('the release page text is held whole, by its length and its digest: not one character moves unseen (extension#28, extension#38)', () => {
+   paragraph about updating (2998 bytes, sha256 3b83e20835189f8f4c5f1f1ed01236ddcf9c878c8be46d6b292d345a6cbd9a4d; no
+   version was published with that text). extension#43 added what is said about Edge and changed step 4's last
+   sentence, so the two values are those of the new text. The pages of v1.2.6 and v1.2.7 carry the text as it was
+   before both (1845 bytes, sha256 03be8773182e2828b71d6dd37163dae9fb49e6eccbb3fd7379b5c0aeb5dbb29a; read back from
+   GitHub on 2026-12-19 and compared by program) and stay as they were published: a page that is out is not edited
+   to follow. */
+test('the release page text is held whole, by its length and its digest: not one character moves unseen (extension#28, extension#38, extension#43)', () => {
   const notes = installNotes();
   assert.equal(generateNotes(), notes);
-  assert.equal(Buffer.byteLength(notes), 2998);
-  assert.equal(createHash('sha256').update(notes).digest('hex'), '3b83e20835189f8f4c5f1f1ed01236ddcf9c878c8be46d6b292d345a6cbd9a4d');
+  assert.equal(Buffer.byteLength(notes), 3249);
+  assert.equal(createHash('sha256').update(notes).digest('hex'), '0594c5f1f600a9679f56e304a225bae4ece449407018677fbae38c65b5facd38');
 });
 
-/* extension#38, step 4. A person who chose the wrong folder has to be able to tell that it is the choice and not the
-   download: which folder it is (the one that shows `manifest.json` when opened), and what to do when the browser
-   cannot find the manifest (one level in or out, choose again, no new download). How many levels the ZIP unpacks to
-   is not said: that differs with how it was unpacked. The Chinese quotes the browser's sentence, which was read in a
-   window; the English one was read only in the strings the browser ships (Chromium 159: the same string number as the
-   Chinese sentence), not in a window, so the English tells it and does not quote it. */
-test('step 4 says which folder to choose and what to do when the browser cannot find the manifest, without a number of levels (extension#38)', () => {
+/* extension#38, extension#43, step 4. A person who chose the wrong folder has to be able to tell that it is the
+   choice and not the download: which folder it is (the one that shows `manifest.json` when opened), and what to do
+   when the browser does not load it (one level in or out, choose again, no new download). In which direction is not
+   said: that differs with how the ZIP was unpacked. extension#43: the last sentence is the review's and quotes no
+   browser. The sentence a browser shows was read in one browser and one language only (Edge's English has no such
+   line, and nobody has seen Edge's Chinese), so the step says what happened in its own words. */
+test('step 4 says which folder to choose and what to do when the browser does not load it, in either direction and without quoting a browser (extension#38, extension#43)', () => {
   const [zh, en] = [SETTLED.zh.steps[3] ?? '', SETTLED.en.steps[3] ?? ''];
-  assert.ok(zh.endsWith('选刚才解压出来的那个文件夹。要选的是打开后直接能看到 `manifest.json` 的那个文件夹。浏览器要是说「清单文件缺失或不可读取」，是选错了文件夹：往里或往外换一层再选，不用重新下载。'));
-  assert.ok(en.endsWith('choose the folder you just unpacked. Pick the folder that shows `manifest.json` as soon as you open it. If the browser says the manifest file is missing or unreadable, you chose the wrong folder: go one level in or one level out and choose again. You do not need to download it again.'));
+  assert.ok(zh.endsWith('要选的是打开后直接能看到 `manifest.json` 的那个文件夹。浏览器说加载不了，就是选错了一层：往里或往外换一层再选，不用重新下载。'));
+  assert.ok(en.endsWith('choose the folder you just unpacked. Pick the folder that shows `manifest.json` as soon as you open it. If the browser says it can’t load it, you picked the wrong level: choose the folder one level in or out. No need to download again.'));
   // in English the only words in quotation marks are the button's
   assert.deepEqual(en.match(/“[^”]*”/g), ['“Load unpacked”']);
-  // the wording that said how many levels is in neither place
-  for (const old of ['是选错了一层', 'one level too high']) assert.ok(!installNotes().includes(old) && !readme().includes(old), old);
+  // the wording that gave one direction only is in neither place; nor is the one that quoted the browser's sentence
+  for (const old of ['是选错了一层：要选的是', 'one level too high', '清单文件缺失或不可读取', 'manifest file is missing or unreadable', '是选错了文件夹', 'you chose the wrong folder'])
+    assert.ok(!installNotes().includes(old) && !readme().includes(old), old);
+});
+
+/* extension#43: the steps are written for Chrome; where Edge differs, the review's words follow at once, and Edge
+   gets no part of its own. Each piece is held here word for word (taken from the ticket by program), with what it
+   follows. In step 4 it is not a sentence of its own: Edge's name for the button stands in the brackets that give
+   the other name some versions show, straight after the button it names (the review's answer on the pull request;
+   a sentence after "choose the folder" was half a sentence away from what it named). In English nothing is added
+   to step 4: both browsers say "Load unpacked". Whether Edge's English interface uses the same words as Chrome's
+   was not looked at in a window. */
+const LOAD_ZH = '点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」，Edge 上是「加载解压缩的扩展」），选刚才解压出来的那个文件夹。';
+const EDGE = {
+  zh: {
+    developer: '（Edge 上叫「开发人员模式」，开关在页面左下角。）',
+    load: 'Edge 上是「加载解压缩的扩展」',
+    pin: '工具栏上没看到它，就点拼图图标，在「存入到 KeepEssence」旁边点一下图钉。Edge 上一定要做这一步。',
+    reload: '（Edge 上是一个写着「重新加载」的按钮。）',
+  },
+  en: {
+    developer: '(In Edge the switch is at the bottom left.)',
+    load: null,
+    pin: 'If it isn’t on the toolbar, click the puzzle icon and pin “Save to KeepEssence”. In Edge you always need this step.',
+    reload: '(In Edge it is a button that says Reload.)',
+  },
+};
+
+test('where Edge differs, it is said straight after what it belongs to: the switch, the button that loads the folder, the pin, and the reload; nothing is added to the English step 4 (extension#43)', () => {
+  const once = (text: string, part: string, what: string) => assert.equal(text.split(part).length, 2, `${what}: ${part}`);
+  const { zh, en } = SETTLED;
+  // step 3: the switch, straight after the sentence that names it
+  assert.equal(zh.steps[2], `3. 打开右上角的「开发者模式」。${EDGE.zh.developer}`);
+  assert.equal(en.steps[2], `3. Switch on “Developer mode” at the top right. ${EDGE.en.developer}`);
+  // step 4: Edge's name for the button, in the brackets straight after the button, before the folder is chosen
+  assert.ok(LOAD_ZH.includes(`（有的版本写的是「加载已解压的扩展程序」，${EDGE.zh.load}），选`));
+  once(zh.steps[3] ?? '', `上面会多出一排按钮。${LOAD_ZH}要选的是`, 'step 4');
+  // the sentence of its own that stood after the folder is gone, here and in README.md
+  for (const old of ['（Edge 上叫「加载解压缩的扩展」。）', 'Edge 上叫「加载解压缩的扩展」']) assert.ok(!installNotes().includes(old) && !readme().includes(old), old);
+  assert.ok(!(en.steps[3] ?? '').includes('Edge'), 'the English step 4 says nothing about Edge');
+  // step 6: the sentence about pinning is replaced; what stands before it and after it is as it was
+  assert.equal(zh.steps[5], `6. 看工具栏右边有没有 KeepEssence 的按钮。${EDGE.zh.pin}以后点这个按钮一下，就存入当前网页。`);
+  assert.equal(en.steps[5], `6. Look for the KeepEssence button at the right of the toolbar. ${EDGE.en.pin} From then on, one click on that button saves the page you are on.`);
+  // updating: straight after the sentence about the round arrow
+  once(zh.update, `右下角点圆箭头（鼠标放上去显示「重新加载」）。${EDGE.zh.reload}卡片上的版本号变了`, 'updating');
+  once(en.update, `(hovering over it shows “Reload”). ${EDGE.en.reload} When the version number`, 'updating');
+  // each sentence is on a release page once and in README.md's part once, in its language
+  const section = between(readme(), '\n## 装上\n', '\n## 接入\n');
+  for (const lang of ['zh', 'en'] as const)
+    for (const part of Object.values(EDGE[lang])) if (part) for (const [text, what] of [[installNotes(), 'a release page'], [section, 'README.md']] as const) once(text, part, `${lang}, ${what}`);
+  // Edge is named in these sentences and in step 2's address, nowhere else: it has no part of its own
+  assert.equal(installText('zh').split('Edge').length - 1, 5);
+  assert.equal(installText('en').split('Edge').length - 1, 4);
+  // no straight apostrophe and no straight quotation mark anywhere in what is said about installing
+  for (const text of [installNotes(), section]) assert.ok(!/['"]/.test(text), text.match(/.{0,30}['"].{0,30}/)?.[0] ?? '');
 });
 
 /* extension#28: README.md and a release page differ in step 1, and nowhere else. On a release page the file is in the
@@ -256,8 +315,11 @@ test('README.md says how to install in the release page\'s words, word for word,
     '把「存入到 KeepEssence」固定到工具栏',
     '在扩展的卡片上点一下刷新',
     'Press “Open KeepEssence”, check the short code',
-    'and pin “Save to KeepEssence”',
+    'Click the puzzle-piece icon in the toolbar and pin “Save to KeepEssence”',
     'press the reload button on the extension’s card',
+    // extension#43: and the sentence about pinning as extension#38 had it
+    '没有，就点拼图图标，在「存入到 KeepEssence」右边点一下图钉。',
+    'If it isn’t there, click the puzzle-piece icon and press the pin next to “Save to KeepEssence”.',
   ]) assert.ok(!section.includes(old) && !installNotes().includes(old), old);
   // how to install does not use the product's word for an item's tag
   assert.ok(!section.includes('标签') && !installNotes().includes('标签'));

@@ -44,7 +44,7 @@ jobs:
         run: |
           node dev/release-zip.mjs --notes | tee notes.md
           grep -F '3. 打开右上角的「开发者模式」。' notes.md
-          grep -F '点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」）' notes.md
+          grep -F '点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」，Edge 上是「加载解压缩的扩展」）' notes.md
           grep -F '点「打开 KeepEssence」（没登录会先让你登录），在打开的页面上核对短码，点「允许」。' notes.md
           grep -F '这样装的扩展不会自己更新。' notes.md
           grep -F '3. Switch on “Developer mode” at the top right.' notes.md
