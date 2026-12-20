@@ -29,7 +29,7 @@ Status: open for the internal beta. The version of the package you downloaded is
 1. 下载 [keepessence-extension.zip](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip)，解压到一个以后不会删的文件夹。
 2. 在浏览器地址栏打开 `chrome://extensions`（Edge 是 `edge://extensions`，Brave 是 `brave://extensions`）。
 3. 打开右上角的「开发者模式」。（Edge 上叫「开发人员模式」，开关在页面左下角。）
-4. 开了「开发者模式」后，上面会多出一排按钮。点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」），选刚才解压出来的那个文件夹。（Edge 上叫「加载解压缩的扩展」。）要选的是打开后直接能看到 `manifest.json` 的那个文件夹。浏览器说加载不了，就是选错了一层：往里或往外换一层再选，不用重新下载。
+4. 开了「开发者模式」后，上面会多出一排按钮。点「加载未打包的扩展程序」（有的版本写的是「加载已解压的扩展程序」，Edge 上是「加载解压缩的扩展」），选刚才解压出来的那个文件夹。要选的是打开后直接能看到 `manifest.json` 的那个文件夹。浏览器说加载不了，就是选错了一层：往里或往外换一层再选，不用重新下载。
 5. 浏览器会自己打开扩展的选项页，上面有一个短码。点「打开 KeepEssence」（没登录会先让你登录），在打开的页面上核对短码，点「允许」。
 6. 看工具栏右边有没有 KeepEssence 的按钮。工具栏上没看到它，就点拼图图标，在「存入到 KeepEssence」旁边点一下图钉。Edge 上一定要做这一步。以后点这个按钮一下，就存入当前网页。
 
@@ -38,9 +38,9 @@ Status: open for the internal beta. The version of the package you downloaded is
 1. Download [keepessence-extension.zip](https://github.com/KeepEssenceApp/extension/releases/latest/download/keepessence-extension.zip) and unpack it into a folder you will keep.
 2. Open `chrome://extensions` in the address bar (`edge://extensions` in Edge, `brave://extensions` in Brave).
 3. Switch on “Developer mode” at the top right. (In Edge the switch is at the bottom left.)
-4. Click “Load unpacked” and choose the folder you just unpacked. Pick the folder that shows `manifest.json` as soon as you open it. If the browser says it can't load it, you picked the wrong level: choose the folder one level in or out. No need to download again.
+4. Click “Load unpacked” and choose the folder you just unpacked. Pick the folder that shows `manifest.json` as soon as you open it. If the browser says it can’t load it, you picked the wrong level: choose the folder one level in or out. No need to download again.
 5. The browser opens the extension’s options page by itself, showing a short code. Press “Open KeepEssence” (you are asked to sign in first if you aren’t), check the short code on the page that opens, and press Allow.
-6. Look for the KeepEssence button at the right of the toolbar. If it isn't on the toolbar, click the puzzle icon and pin “Save to KeepEssence”. In Edge you always need this step. From then on, one click on that button saves the page you are on.
+6. Look for the KeepEssence button at the right of the toolbar. If it isn’t on the toolbar, click the puzzle icon and pin “Save to KeepEssence”. In Edge you always need this step. From then on, one click on that button saves the page you are on.
 
 An extension installed this way does not update itself. For a new version: download it again, unpack it into the same folder (replacing the old files), go back to the page from step 2 and click the round arrow at the bottom right of the “Save to KeepEssence” card (hovering over it shows “Reload”). (In Edge it is a button that says Reload.) When the version number on the card changes, the update is done; you do not need to connect again. If the extension’s options page was open it is closed, which is expected.
 
