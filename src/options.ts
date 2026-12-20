@@ -54,6 +54,13 @@ const coreSaid = (r: { message: string }): string => closed(r.message);
     same function (lib/queue.ts, `verdict`; its `at` only tells a 409 apart and plays no part here). */
 const revoked = (r: { status: number; code: string }): boolean => verdict({ status: r.status, code: r.code, at: 'save' }) === 'unauthorized';
 
+/** extension#59. Whether the connection this browser holds now is still the one a request was made for. An answer
+    can come back up to 20 seconds after its request (lib/api.ts). In that time the core may have revoked this
+    browser, the browser may have found out, and it may have been connected again with a new code. What such an
+    answer says is about the connection the request was made for, and it is acted on only while that is still the
+    one this browser holds. */
+const still = async (credential: string | undefined): Promise<boolean> => (await read('credential')).credential === credential;
+
 async function startConnecting(): Promise<void> {
   const mine = ++attempt;
   const server = await serverAddress();
@@ -137,6 +144,10 @@ $('disconnect').addEventListener('click', async () => {
   const { credential } = await read('credential');
   const r = await api.revokeThisDevice({ server, lang, credential });
   button.disabled = false;
+  /* extension#59. The answer is about the connection the button was pressed for. When this browser no longer holds
+     that one (it is not connected any more, or it is connected again with a new code), nothing is done with the
+     answer: the connection it holds now is not ended, and "Not disconnected: …" is not written under it. */
+  if (!(await still(credential))) return;
   if (r.ok || revoked(r)) {
     await remove('credential', 'device'); // revoked (or it already was): the core no longer knows this browser
     return;
@@ -222,6 +233,10 @@ async function init(): Promise<void> {
     if (checked === stored.credential) return;
     checked = stored.credential;
     const me = await api.getThisDevice({ server, lang, credential: stored.credential });
+    /* extension#59. The answer is about the connection that was asked about. When this browser no longer holds that
+       one, nothing is done with the answer: the core's own 401 for it does not end the connection held now, and the
+       name it carries is not stored as the name of another connection (or of none). */
+    if (!(await still(stored.credential))) return;
     if (me.ok && me.data.device.name !== stored.device?.name) {
       await write({ device: { id: me.data.device.id, name: me.data.device.name } }); // renamed on the devices page
     } else if (!me.ok && revoked(me)) {
