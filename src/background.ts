@@ -371,8 +371,13 @@ async function selectionIn(tabId: number | undefined, frameId?: number): Promise
   }
 }
 
+/** extension#39. What was pressed on has no address that can be saved (lib/items.ts, `isWeb`: only http and https
+    are): the browser's own pages, a page of an extension, a file on this computer. One sentence of this extension's
+    own says so. Such a page mostly cannot show it either, so it is the mark on the button and a notification. */
+const notWeb = (tabId: number | undefined) => say(tabId, 'failed', t('not_web'));
+
 async function pressed(tab: chrome.tabs.Tab | undefined, entry: Entry): Promise<void> {
-  if (!isWeb(tab?.url)) return fail(tab?.id, 'why_not_web');
+  if (!isWeb(tab?.url)) return notWeb(tab?.id);
   const request = pageRequest(tab, await selectionIn(tab.id), entry);
   if (request) await saveRequest(request, tab.id);
 }
@@ -382,7 +387,7 @@ async function menu(info: MenuInfo & { frameId?: number }, tab: chrome.tabs.Tab 
   const target = menuTarget(info, tab ?? {}, selection);
   if (target.what === 'request') return saveRequest(target.request, tab?.id);
   if (target.what === 'image') return saveImage(target.srcUrl, target.request, tab?.id, info.frameId);
-  if (target.why === 'not_web') return fail(tab?.id, 'why_not_web');
+  if (target.why === 'not_web') return notWeb(tab?.id);
 }
 
 async function menus(): Promise<void> {

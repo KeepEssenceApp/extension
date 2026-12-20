@@ -20,7 +20,7 @@
   "page_dup_text_dup": { "message": "This page and the selected text were already saved. Nothing was added." },
   "page_dup_then": { "message": "This page was already saved. $1" },
   "gave_up_busy": { "message": "Not saved. KeepEssence didn’t finish handling it. Please go back to that page and save it again." },
-  "why_not_web": { "message": "this is not a web page" },
+  "not_web": { "message": "This page can't be saved. The browser's own pages, such as a new tab, settings or a file on this computer, can't be saved." },
   "why_permission": { "message": "the browser has not allowed the extension to reach the address you set" },
   "why_unreachable": { "message": "KeepEssence could not be reached to check this text first" },
   "why_cannot_ask": { "message": "this looks like a password or a credential, and this page cannot show the question" },

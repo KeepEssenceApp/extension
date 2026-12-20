@@ -218,3 +218,25 @@ test('the sentence for saves that wait for this browser to be connected is in bo
   // the small line of a browser that is connected stays where it was
   assert.match(html, /<p id="queued-line" class="hint" hidden><\/p>/);
 });
+
+// extension#39: what is said when what was pressed on cannot be saved because its address is not a web address. It
+// was "Not saved: this is not a web page"; it is now a sentence of its own that says which pages those are. It is
+// said on a file on this computer too (tests/unit/items.test.ts), so it is the wording that names the file. The words
+// are the user-experience review's, taken from the ticket's comment by program; the apostrophes are as written there.
+const CANNOT_BE_SAVED = {
+  zh_CN: '这一页存不了。浏览器自己的页面（比如新标签页、设置、电脑上的文件）不能存入。',
+  en: 'This page can\'t be saved. The browser\'s own pages, such as a new tab, settings or a file on this computer, can\'t be saved.',
+};
+
+test('the sentence for a page that cannot be saved is in both locale files word for word (extension#39)', () => {
+  for (const lang of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${lang}/messages.json`)) as Record<string, { message?: string }>;
+    assert.equal(messages.not_web?.message, CANNOT_BE_SAVED[lang], lang);
+    assert.ok(!mentionsTags(messages.not_web?.message ?? ''), lang);
+    // the reason it used to be given as is gone, and nothing else says it
+    assert.equal(messages.why_not_web, undefined, lang);
+    for (const [key, m] of Object.entries(messages)) assert.ok(!/这个页面不是网页|this is not a web page/i.test(m.message ?? ''), `${lang} ${key}`);
+  }
+  // it is this extension's own whole sentence: it is not put after the core's "Not saved:"
+  assert.ok(!read('background.ts').includes("'why_not_web'"));
+});

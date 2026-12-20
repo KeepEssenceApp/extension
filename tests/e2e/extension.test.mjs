@@ -628,21 +628,31 @@ test('E3 the core is still working on the same key (409): the save is kept and n
   await page.close();
 });
 
+/* extension#39: what is said on a page that cannot be saved (the browser's own pages, a file on this computer). The
+   words are the user-experience review's (the ticket), as they must be handed to the notification. */
+const CANNOT_BE_SAVED = {
+  zh: '这一页存不了。浏览器自己的页面（比如新标签页、设置、电脑上的文件）不能存入。',
+  en: 'This page can\'t be saved. The browser\'s own pages, such as a new tab, settings or a file on this computer, can\'t be saved.',
+};
+
+/** The browser does not give back what a notification says, so what is handed to it is noted on the way
+    (`globalThis.keNoted` in the worker; emptied when it is there already). The notification is still raised. */
+const NOTE = () => {
+  if (globalThis.keNoted) return void (globalThis.keNoted.length = 0);
+  const noted = (globalThis.keNoted = []);
+  const create = chrome.notifications.create.bind(chrome.notifications);
+  chrome.notifications.create = (...args) => {
+    noted.push(args.find((a) => a && typeof a === 'object')?.message);
+    return create(...args);
+  };
+};
+
 test('E3 the core still works on the same key at the sixth 409 in a row: the save is given up, not dropped quietly; a badge on the button and a system notification say that it was not saved (extension#14)', T, async (t) => {
   if (!backend.fake) return t.skip('a real core cannot be made to hold a key from here; covered against the fake core');
   const pageUrl = `${site.url}/held-too-long`;
   const page = await open(pageUrl);
   await clearNotifications();
-  /* the browser does not give back what a notification says, so what is handed to it is noted on the way */
-  await inWorker(() => {
-    if (globalThis.keNoted) return void (globalThis.keNoted.length = 0);
-    const noted = (globalThis.keNoted = []);
-    const create = chrome.notifications.create.bind(chrome.notifications);
-    chrome.notifications.create = (...args) => {
-      noted.push(args.find((a) => a && typeof a === 'object')?.message);
-      return create(...args);
-    };
-  });
+  await inWorker(NOTE);
   let kept;
   try {
     backend.fake.state.stillWorking = true;
@@ -718,9 +728,20 @@ test('E3 where a page cannot be scripted: a badge on the button and a system not
   await own.goto('chrome://version/');
   const ownTab = await tabIdOf(own);
   const before = (await backend.items()).length;
+  await clearNotifications();
+  await inWorker(NOTE);
   await press(own, 'toolbar', { url: 'chrome://version/' });
   await until('the badge', async () => (await inWorker((t) => chrome.action.getBadgeText({ tabId: t }), ownTab)) === '!');
   assert.equal((await backend.items()).length, before);
+  /* extension#39: what the notification says is this extension's sentence for a page that cannot be saved, whole
+     (the user-experience review's words), not "Not saved:" with a reason after it */
+  const said = await until('what was handed to the notification', async () => {
+    const noted = await inWorker(() => globalThis.keNoted ?? []);
+    return noted.length ? noted : null;
+  });
+  assert.deepEqual(said, [CANNOT_BE_SAVED[lang]]);
+  assert.equal(await word('not_web'), CANNOT_BE_SAVED[lang]);
+  await clearNotifications();
   await own.close();
 });
 

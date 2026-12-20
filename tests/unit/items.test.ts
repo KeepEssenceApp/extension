@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deviceName, imageAsLink, menuTarget, pageRequest, selectionOf, serverOrigin } from '../../src/lib/items.ts';
+import { deviceName, imageAsLink, isWeb, menuTarget, pageRequest, selectionOf, serverOrigin } from '../../src/lib/items.ts';
 import { scaled } from '../../src/lib/image.ts';
 
 /* SaveRequest in the contract, additionalProperties: false */
@@ -99,4 +99,19 @@ test('there is nothing to save by itself without a selection, or when what was s
   // a selection that was saved by itself is not saved once more
   assert.equal(selectionOf({ kind: 'text', text: '第二种是租约', url: tab.url }), null);
   assert.equal(selectionOf({ kind: 'image', url: tab.url, asset_id: 'asset_made_up' }), null);
+});
+
+/* extension#39: which addresses get "this page can't be saved". Only http and https are saved, so it is said on the
+   browser's own pages, on an extension's page, and on a file on this computer too: that is why the sentence names
+   the file. The web store is an https page: it is not refused here (it is saved as a link, and what is said goes to
+   the mark on the button and a notification, because that page cannot be scripted). */
+test('what cannot be saved: every address that is not http or https, a file on this computer among them (extension#39)', () => {
+  for (const url of ['chrome://newtab/', 'chrome://settings/', 'chrome://extensions/', 'edge://settings/', 'brave://settings/', 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html', 'file:///Users/someone/notes.html', 'about:blank', 'view-source:https://blog.example.dev/', 'data:text/html,made-up', undefined, '']) {
+    assert.equal(isWeb(url), false, String(url));
+    assert.equal(pageRequest({ url, title: 'A made-up title' }, '', 'toolbar'), null, String(url));
+  }
+  for (const url of ['https://blog.example.dev/idempotent-cron', 'http://blog.example.dev/', 'HTTPS://BLOG.EXAMPLE.DEV/', 'https://chromewebstore.google.com/detail/made-up']) assert.equal(isWeb(url), true, url);
+  // the same answer for a web address longer than the contract takes (2000 characters): it is not saved either
+  assert.equal(isWeb(`https://blog.example.dev/${'a'.repeat(2000)}`), false);
+  assert.equal(isWeb(`https://blog.example.dev/${'a'.repeat(1900)}`), true);
 });
