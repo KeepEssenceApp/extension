@@ -122,11 +122,82 @@ test('the options page, "Disconnect": a 401 is told the way a save tells it, and
   const before = asked('DELETE');
   await options.locator('#disconnect').click();
   await until('the connect view', async () => (await view()) === 'connect');
-  const after = { view: await view(), credential: (await stored('credential')) ?? null, line: await options.locator('#disconnect-error').isHidden() };
-  console.log(`# found, Disconnect answered 401 by the core itself: view ${after.view}; the credential is ${after.credential === null ? 'gone' : 'kept'}; no line about a failure: ${after.line}`);
+  const after = { view: await view(), credential: (await stored('credential')) ?? null, line: await options.locator('#disconnect-error').isHidden(), words: await options.locator('#disconnect-error').textContent() };
+  console.log(`# found, Disconnect answered 401 by the core itself: view ${after.view}; the credential is ${after.credential === null ? 'gone' : 'kept'}; no line about a failure: ${after.line}; what is written in that line: ${JSON.stringify(after.words)}`);
   assert.equal(asked('DELETE'), before + 1);
   assert.equal(after.credential, null, 'the browser no longer holds what the core no longer knows');
   assert.equal(after.line, true);
+  /* extension#55: once not connected the whole block of that line is hidden, so "it cannot be seen" is true whatever
+     is written in it. What is asked is what is written. */
+  assert.equal(after.words, '', 'nothing is written in the line about a failure');
+  assert.deepEqual(await wouldNotify(), []);
+});
+
+test('the options page, the line "Not disconnected": it goes when the connection is no longer the one it was said about; connected again, the page says "Connected" and not that line (extension#55)', T, async () => {
+  assert.ok(backend.fake, 'the fake core');
+  const credential = await connected();
+  await options.bringToFront();
+  const line = options.locator('#disconnect-error');
+  const found = {};
+
+  /* 1. "Disconnect" that did not do it (a page answers in the core's place): the line is there */
+  const before = asked('DELETE');
+  try {
+    backend.fake.state.inFront = NOT_THE_CORES[0][1];
+    await options.locator('#disconnect').click();
+    await until('the request to be answered', () => asked('DELETE') === before + 1);
+    await until('the line that says so', async () => (await line.textContent()) || null);
+  } finally {
+    backend.fake.state.inFront = null;
+  }
+  const said = await line.textContent();
+  found.said = { line: said, seen: await line.isVisible() };
+
+  /* 2. something else that is stored changes, the connection does not (a made-up save waits; nothing looks at the
+     queue yet): the line stays, it is still true */
+  const madeUp = { key: 'made-up-55', request: { kind: 'link', url: 'https://example.com/made-up/55', title: '编造的一条', entry: 'toolbar' }, at: Date.now() };
+  await inWorker((entry) => chrome.storage.local.set({ queue: [entry] }), madeUp);
+  await until('the page to say that one waits', async () => !(await options.locator('#queued-line').isHidden()));
+  await sleep(500); // whatever the page does with the change has been done
+  found.sameConnection = { line: await line.textContent(), seen: await line.isVisible() };
+
+  /* 3. revoked at the core (here the device revoked itself, as a devices page would have done). The browser finds
+     out when it next sends something: the save that waits. The options page is not opened again. */
+  assert.equal((await backend.call('DELETE', '/v1/devices/me', { credential })).status, 204);
+  assert.equal(await atTheCore(credential), 401);
+  await inWorker(() => void self.dispatchEvent(new Event('online'))); // the queue is looked at
+  await until('the connect view', async () => (await view()) === 'connect');
+  found.revoked = { view: await view(), credential: (await stored('credential')) ?? null, line: await line.textContent() };
+
+  /* 4. connected again, with a new code, on the same page */
+  assert.equal((await backend.approve(await aCode())).status, 200);
+  await until('the connected view', async () => (await view()) === 'connected');
+  await until('nothing to wait any more', async () => ((await stored('queue')) ?? []).length === 0);
+  await until('the page to say so', () => options.locator('#queued-line').isHidden());
+  await sleep(500); // whatever the page does with the new connection has been done
+  const again = await stored('credential');
+  const card = await options.locator('#connection').innerText(); // what the card shows, as a person reads it
+  found.again = {
+    view: await view(),
+    connected: await options.locator('#connected-line').textContent(),
+    line: await line.textContent(),
+    seen: await line.isVisible(),
+    theCardSaysConnected: card.includes(await options.locator('#connected-line').textContent()),
+    theCardSaysNotDisconnected: card.includes(said),
+  };
+  console.log(`# found, the line "Not disconnected" and a connection that changed: ${JSON.stringify(found)}`);
+
+  const notDisconnected = await word('opt_disconnect_unreachable');
+  const expected = {
+    said: { line: notDisconnected, seen: true },
+    sameConnection: { line: notDisconnected, seen: true },
+    revoked: { view: 'connect', credential: null, line: '' },
+    again: { view: 'connected', connected: await word('opt_connected', (await stored('device'))?.name), line: '', seen: false, theCardSaysConnected: true, theCardSaysNotDisconnected: false },
+  };
+  assert.ok(notDisconnected && expected.again.connected, 'the two sentences, from the words of this build');
+  assert.deepEqual(found, expected);
+  assert.ok(again && again !== credential, 'a new connection, not the one the line was said about');
+  assert.equal(await atTheCore(again), 200, 'and the core knows it');
   assert.deepEqual(await wouldNotify(), []);
 });
 
