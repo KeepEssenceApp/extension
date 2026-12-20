@@ -117,7 +117,7 @@ const refused = (r: { status: number; code: string; message: string }, at: Refus
   status: r.status,
   code: r.code,
   at,
-  reason: closed(r.message, lang()) || t('why_status'),
+  reason: closed(r.message) || t('why_status'),
 });
 
 /** Uploads the image when there is one, then saves the item. Always with the save's own

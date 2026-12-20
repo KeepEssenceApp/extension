@@ -498,3 +498,131 @@ test('the options page, a code that did not come: one whole sentence without a s
   assert.equal((await backend.approve(await aCode())).status, 200);
   await until('the connected view', async () => (await view()) === 'connected', 30000);
 });
+
+/* ---------------------------------------------------------------- extension#56
+
+   The core's reason follows the language of the account, the interface follows the browser: the two need not be the
+   same. The full stop a reason gets, and whether a space follows it, are told by the reason itself and never by the
+   interface. The whole sentences marked "the table" and those with an ellipsis are the user-experience review's,
+   word for word (the table in extension#44 comment 7883862738, the ellipsis in extension#56 comment 7883907829);
+   the others are made here by what it settled in extension#56 comment 7884364468 ("。" when the reason holds a
+   Chinese character anywhere). A build has one interface, so each build walks the sentences of its own (the unit
+   cases hold all of them for both, tests/unit/words.test.ts). Every reason is made up. */
+const TOLD_BY_THE_REASON = {
+  /* [what the core says, the whole line under "Disconnect"] */
+  notDisconnected: {
+    en: [
+      ['请求太多，请稍后再试', 'Not disconnected: 请求太多，请稍后再试。This browser is still connected.'], // the table, row 1
+      ['请求太多，请稍后再试。', 'Not disconnected: 请求太多，请稍后再试。This browser is still connected.'], // row 2
+      ['还在处理……', 'Not disconnected: 还在处理……This browser is still connected.'],
+      ['Still working…', 'Not disconnected: Still working… This browser is still connected.'],
+      ['文件不能超过 20 MB', 'Not disconnected: 文件不能超过 20 MB。This browser is still connected.'], // a Chinese sentence that ends with an English word
+      ['The title “编造的标题” is too long', 'Not disconnected: The title “编造的标题” is too long。This browser is still connected.'], // an English one that holds Chinese characters
+    ],
+    zh: [
+      ['Too many requests.', '没断开：Too many requests. 这个浏览器还接入着。'], // the table, row 3
+      ['Too many requests', '没断开：Too many requests. 这个浏览器还接入着。'],
+      ['Still working...', '没断开：Still working... 这个浏览器还接入着。'],
+      ['还在处理…', '没断开：还在处理…这个浏览器还接入着。'],
+      ['文件不能超过 20 MB', '没断开：文件不能超过 20 MB。这个浏览器还接入着。'], // a Chinese sentence that ends with an English word: as it was before extension#56
+      ['他说“不行”', '没断开：他说“不行”。这个浏览器还接入着。'], // a closing quotation mark: the full stop comes after it
+    ],
+  },
+  /* [what the core says, the whole line where the code would be] */
+  noCode: {
+    en: [
+      ['The core says:', 'No code: The core says.'], // the table, row 4
+      ['请求太多，请稍后再试', 'No code: 请求太多，请稍后再试。'],
+    ],
+    zh: [
+      ['The core says:', '没取到短码：The core says.'], // the table, row 4
+      ['Too many requests', '没取到短码：Too many requests.'],
+    ],
+  },
+  /* [what the core says, the whole sentence the page says] */
+  notSaved: {
+    en: [
+      ['请求太多，请稍后再试', 'Not saved: 请求太多，请稍后再试。'],
+      ['文件不能超过 20 MB', 'Not saved: 文件不能超过 20 MB。'],
+      ['The title “编造的标题” is too long', 'Not saved: The title “编造的标题” is too long。'],
+    ],
+    zh: [
+      ['Too many requests', '没存入：Too many requests.'],
+      ['文件不能超过 20 MB', '没存入：文件不能超过 20 MB。'], // as it was before extension#56
+      ['他说“不行。”', '没存入：他说“不行。”'], // a closing quotation mark after a full stop: nothing is added
+    ],
+  },
+};
+
+test('the options page, "Disconnect" refused with a reason in another language than the interface\'s, or of two scripts: the full stop and the space after the reason are told by the reason (extension#56)', T, async () => {
+  await fromTheStart();
+  const credential = await stored('credential');
+  assert.ok(credential, 'this browser holds a credential');
+  await options.bringToFront();
+  const seen = [];
+  for (const [reason] of TOLD_BY_THE_REASON.notDisconnected[lang]) {
+    const before = asked('DELETE', '/v1/devices/me');
+    try {
+      backend.fake.state.inFront = { ...THE_CORE_REFUSES(429, 'rate_limited', reason), where: ONLY('DELETE', '/v1/devices/me') };
+      await options.locator('#disconnect').click();
+      await until('the request to be made', () => asked('DELETE', '/v1/devices/me') === before + 1);
+      seen.push([reason, await until('the line that says so', async () => (await options.locator('#disconnect-error').textContent()) || null)]);
+    } finally {
+      backend.fake.state.inFront = null;
+    }
+  }
+  await sleep(500); // whatever the page does with the last answer has been done
+  const after = { view: await view(), credential: (await stored('credential')) === credential ? 'kept' : 'gone', atTheCore: await knownAtTheCore(credential) };
+  console.log(`# found, "Disconnect" refused with reasons that tell their own full stop, interface ${lang}: ${JSON.stringify(seen)}; afterwards ${JSON.stringify(after)}`);
+  assert.deepEqual(seen, TOLD_BY_THE_REASON.notDisconnected[lang]);
+  assert.deepEqual(after, { view: 'connected', credential: 'kept', atTheCore: 200 }, 'this browser is still connected, as the sentence says');
+});
+
+test('the options page, a code refused with a reason that ends with a colon, and with one in another language than the interface\'s: the colon goes, and the full stop is told by the reason (extension#56)', T, async () => {
+  await fromTheStart();
+  await options.bringToFront();
+  await options.locator('#disconnect').click(); // the core itself answers: disconnected
+  await until('the connect view', async () => (await view()) === 'connect');
+  await aCode();
+  const seen = [];
+  let n = 0;
+  for (const [reason] of TOLD_BY_THE_REASON.noCode[lang]) {
+    const before = asked('POST', '/v1/device-codes');
+    try {
+      backend.fake.state.inFront = { ...THE_CORE_REFUSES(429, 'rate_limited', reason), where: ONLY('POST', '/v1/device-codes') };
+      /* a new name asks for a new code */
+      await options.locator('#name').evaluate((el, name) => {
+        el.value = name;
+        el.dispatchEvent(new Event('change'));
+      }, `Another made-up browser ${++n}`);
+      await until('the request to be made', () => asked('POST', '/v1/device-codes') === before + 1);
+      await until('"get another code" to be offered', async () => !(await options.locator('#again').isHidden()));
+      seen.push([reason, await options.locator('#code-state').textContent()]);
+    } finally {
+      backend.fake.state.inFront = null;
+    }
+  }
+  console.log(`# found, a code refused with reasons that tell their own full stop, interface ${lang}: ${JSON.stringify(seen)}`);
+  assert.deepEqual(seen, TOLD_BY_THE_REASON.noCode[lang]);
+  /* the core answers again: a code comes, and the browser connects */
+  await options.locator('#again').click();
+  assert.equal((await backend.approve(await aCode())).status, 200);
+  await until('the connected view', async () => (await view()) === 'connected', 30000);
+});
+
+test('"Not saved:" with the core\'s reason in another language than the interface\'s, or of two scripts: the full stop is told by the reason (extension#56)', T, async () => {
+  await fromTheStart();
+  const seen = [];
+  let n = 0;
+  for (const [reason] of TOLD_BY_THE_REASON.notSaved[lang]) {
+    try {
+      backend.fake.state.inFront = { ...THE_CORE_REFUSES(400, 'bad_request', reason), where: ONLY('POST', '/v1/items') };
+      seen.push([reason, (await onAPageOfItsOwn(`${site.url}/refused-in-another-language-${++n}`, (page) => pressAndListen(page))).join(' | ')]);
+    } finally {
+      backend.fake.state.inFront = null;
+    }
+  }
+  console.log(`# found, the core refuses a save with reasons that tell their own full stop, interface ${lang}: ${JSON.stringify(seen)}`);
+  assert.deepEqual(seen, TOLD_BY_THE_REASON.notSaved[lang]);
+  assert.deepEqual(await queue(), [], 'a refusal is final: nothing waits');
+});

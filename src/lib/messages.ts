@@ -45,17 +45,51 @@ export function sentence(o: Outcome, lang: Lang, rules: SharedRules | undefined,
   }
 }
 
-/** extension#44. What is said after a colon ("Not saved: …", "Not disconnected: …", "No code: …") ends its sentence,
-    so it ends with a full stop, and never with two. This extension's own reasons carry theirs in the locale files.
-    The core's sentence is not this extension's to write: it is closed here when it comes without one. A full stop,
-    a question mark or an exclamation mark at its end, of either width, or an ellipsis ("…", "……"), is the end it
-    already has, and stays so with closing brackets or quotation marks after it; anything else gets the full stop
-    of the interface's language (the user-experience review, on the ticket). Space at its end is dropped, so that
-    what is said after it is one space away where the language has one. */
+/** extension#44, extension#56. What is said after a colon ("Not saved: …", "Not disconnected: …", "No code: …") ends
+    its sentence, so it ends with a full stop, and never with two. This extension's own reasons carry theirs in the
+    locale files. The core's sentence is not this extension's to write, and it comes in the language of the account,
+    which need not be the browser's: so what closes it is told by the reason itself, and never by the language of
+    the interface (the user-experience review: extension#44 comment 7883862738, extension#56 comments 7883907829
+    and 7884364468):
+      1. a full stop, a question mark or an exclamation mark at its end, of either width, or an ellipsis ("…", "……",
+         "..."), is the end it already has, and stays so with closing brackets or quotation marks after it;
+      2. a colon, a comma, a semicolon or "、" at its end, of either width, is taken away first: it ends nothing;
+      3. anything else gets a full stop, after its closing brackets or quotation marks when it has some: "。" when
+         the reason holds a Chinese character anywhere (it is a Chinese sentence then, also when it ends with an
+         English word, a number or a bracket of half width), "." when it holds none.
+    Space at its end is dropped. No reason stays no reason. */
 const ENDED = /[。．.！!？?…][)\]）】」』”’"']*$/;
-export function closed(reason: string, lang: Lang): string {
-  const text = reason.trimEnd();
-  return !text || ENDED.test(text) ? text : `${text}${lang === 'zh' ? '。' : '.'}`;
+const ENDS_NOTHING = /[\s:：,，;；、]+$/;
+const CHINESE = /\p{Script=Han}/u;
+
+export function closed(reason: string): string {
+  const text = reason.trimEnd().replace(ENDS_NOTHING, '');
+  return !text || ENDED.test(text) ? text : `${text}${CHINESE.test(text) ? '。' : '.'}`;
+}
+
+/** a Chinese character, or a mark of full width */
+const WIDE = /[\p{Script=Han}\u3000-\u303F\uFF01-\uFF60\uFFE0-\uFFE6]/u;
+/** At the end of a reason these say nothing about its width: an ellipsis and a curved quotation mark are the same
+    characters in both languages. The character before them is the one that tells. */
+const TELLS_NOTHING = /(?:…|\.{3,}|[‘’“”])+$/;
+
+/** extension#56. What stands between a reason, closed, and a sentence that follows it: nothing after a mark of full
+    width, one space after a mark of half width. After an ellipsis it is the character before the ellipsis that
+    tells: a Chinese character or a mark of full width, nothing; a letter, a digit or a mark of half width, one
+    space. */
+export const gapAfter = (reason: string): '' | ' ' => (WIDE.test([...reason.replace(TELLS_NOTHING, '')].pop() ?? '') ? '' : ' ');
+
+const HOLE = '\uE000'; // stands where the reason goes while a sentence is taken apart: no sentence holds this character
+
+/** extension#56. A sentence that says the reason and then goes on ("Not disconnected: {reason} This browser is
+    still connected."). `say` makes the sentence around what it is given: the locale's words, with the reason where
+    "$1" is. Whether a space stands between the reason and what follows is told by the reason (`gapAfter`), and not
+    by the locale's words: the English ones have a space there and the Chinese ones have none, which is right only
+    while the reason is in the language of the interface. A sentence that ends with the reason is `say(reason)`. */
+export function withReason(say: (reason: string) => string, reason: string): string {
+  const [before, after] = say(HOLE).split(HOLE);
+  const rest = (after ?? '').trimStart();
+  return before === undefined || after === undefined || !rest ? say(reason) : `${before}${reason}${gapAfter(reason)}${rest}`;
 }
 
 export function toneOf(o: Outcome): Tone {
