@@ -631,3 +631,21 @@ test('a reason in the language of the interface: every sentence is what it was b
   assert.ok(read('options.ts').includes('const coreSaid = (r: { message: string }): string => closed(r.message);'));
   assert.ok(!/closed\([^)]*lang/.test(read('background.ts') + read('options.ts')), 'the rule is not handed the language of the interface');
 });
+
+/* extension#56, the review's answer in comment 7884600861: a reason in the language of the interface that ends in the
+   other width goes by the rule of the space, by its letter, and no exception is made for the same language. A Chinese
+   reason that ends with a full stop of half width, or with an English word and an ellipsis, gets one space after it
+   in the Chinese interface ("多一个空格算对"): before this ticket it had none. The other way round, an English reason
+   that ends with a full stop of full width gets no space in the English interface: before, it had one. One case
+   each, so that a failure says which sentence it is. The reasons are made up. */
+test('a Chinese reason that ends with a full stop of half width, in the Chinese interface: one space after it, by the rule of the space (extension#56)', () => {
+  assert.equal(wordsOf('zh_CN').notDisconnected('文件不能超过 20 MB.'), '没断开：文件不能超过 20 MB. 这个浏览器还接入着。');
+});
+
+test('a Chinese reason that ends with an English word and an ellipsis, in the Chinese interface: one space after it, by the rule of the space (extension#56)', () => {
+  assert.equal(wordsOf('zh_CN').notDisconnected('文件不能超过 20 MB…'), '没断开：文件不能超过 20 MB… 这个浏览器还接入着。');
+});
+
+test('an English reason that ends with a full stop of full width, in the English interface: no space after it, by the letter of the rule (extension#56)', () => {
+  assert.equal(wordsOf('en').notDisconnected('Too many requests。'), 'Not disconnected: Too many requests。This browser is still connected.');
+});

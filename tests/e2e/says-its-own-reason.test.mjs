@@ -206,6 +206,8 @@ async function fromTheStart() {
   backend.fake.state.inFront = null;
   if (!(await stored('credential'))) {
     await until('the options page to ask for connecting', async () => (await view()) === 'connect');
+    /* a case that ended half way while no code came left none on the page: "get another code" is offered instead */
+    if (!(await options.locator('#again').isHidden())) await options.locator('#again').click();
     assert.equal((await backend.approve(await aCode())).status, 200);
     await until('the connected view', async () => (await view()) === 'connected', 30000);
   }
