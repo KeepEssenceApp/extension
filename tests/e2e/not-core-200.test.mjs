@@ -248,6 +248,77 @@ test('a picture whose upload and "complete" are both answered 200 by something e
   assert.equal(kept.length, 1);
   assert.equal(kept[0].reached, true);
   assert.ok(kept[0].image?.base64, 'the picture waits with it');
+  assert.deepEqual({ asked: during.asked - start.asked, put: during.put - start.put, completed: during.completed - start.completed, saved: during.saved }, { asked: 1, put: 1, completed: 0, saved: 0 }, 'the upload was not answered by the core\'s 204: "complete" was not asked, and the save itself was not sent (extension#36)');
+  assert.equal(arrivedBefore, 0);
+  assert.equal(item.kind, 'image');
+  assert.equal(left.length, 0);
+  assert.deepEqual(notified, []);
+});
+
+test('a picture whose upload alone is answered 200 by something else: "complete" is not asked; the save waits in the queue with the same sentence, and arrives once the core answers (extension#36)', T, async () => {
+  site.put('/picture-two.png', 'image/png', png(200, 320));
+  const pageUrl = `${site.url}/picture-behind-upload-only`;
+  const page = await open(pageUrl);
+  const steps = () => ({ asked: requests('POST', '/v1/assets').length, put: requests('PUT', /^\/upload\//).length, completed: requests('POST', /\/complete$/).length, saved: savesOf(pageUrl).length });
+  const start = steps();
+  let first, kept, during;
+  try {
+    backend.fake.state.inFront = { ...A_PAGE, where: (method) => method === 'PUT' };
+    await saveImage(page, pageUrl, `${site.url}/picture-two.png`);
+    first = await firstSentence(page);
+    await sleep(500);
+    kept = await queued(pageUrl);
+    during = steps();
+  } finally {
+    backend.fake.state.inFront = null;
+  }
+  const arrivedBefore = (await atTheCore(pageUrl)).length;
+  await wake();
+  const item = await until('the picture to arrive', async () => (await atTheCore(pageUrl))[0], 30000);
+  const left = await queued(pageUrl);
+  const notified = await wouldNotify();
+  console.log(`# found, a picture, only the PUT answered 200 by something else: the page said ${JSON.stringify(first)}; in the queue ${kept.length}; requests ${JSON.stringify({ asked: during.asked - start.asked, put: during.put - start.put, completed: during.completed - start.completed, saved: during.saved })}; at the core ${arrivedBefore}; once the core answers: kind ${item.kind}, in the queue ${left.length}; would have notified ${JSON.stringify(notified)}`);
+  await page.close();
+  /* the contract says that an upload that went through is answered 204 with no body and by nothing else (spec#76):
+     a 200 is not the core's answer, so the save waits as every other save does that got such an answer */
+  assert.equal(first, NOT_CORE[lang]);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].reached, true);
+  assert.ok(kept[0].image?.base64, 'the picture waits with it');
+  assert.deepEqual({ asked: during.asked - start.asked, put: during.put - start.put, completed: during.completed - start.completed, saved: during.saved }, { asked: 1, put: 1, completed: 0, saved: 0 }, '"complete" was not asked, and the save itself was not sent');
+  assert.equal(arrivedBefore, 0);
+  assert.equal(item.kind, 'image');
+  assert.equal(left.length, 0);
+  assert.deepEqual(notified, []);
+});
+
+test('a picture whose "complete" alone is answered 200 by something else: the upload itself reached the core; the save waits in the queue with the same sentence, and arrives once the core answers (extension#36)', T, async () => {
+  site.put('/picture-three.png', 'image/png', png(240, 180));
+  const pageUrl = `${site.url}/picture-behind-complete-only`;
+  const page = await open(pageUrl);
+  const steps = () => ({ asked: requests('POST', '/v1/assets').length, put: requests('PUT', /^\/upload\//).length, completed: requests('POST', /\/complete$/).length, saved: savesOf(pageUrl).length });
+  const start = steps();
+  let first, kept, during;
+  try {
+    backend.fake.state.inFront = { ...A_PAGE, where: (method, path) => /\/complete$/.test(path) };
+    await saveImage(page, pageUrl, `${site.url}/picture-three.png`);
+    first = await firstSentence(page);
+    kept = await queued(pageUrl);
+    during = steps();
+  } finally {
+    backend.fake.state.inFront = null;
+  }
+  const arrivedBefore = (await atTheCore(pageUrl)).length;
+  await wake();
+  const item = await until('the picture to arrive', async () => (await atTheCore(pageUrl))[0], 30000);
+  const left = await queued(pageUrl);
+  const notified = await wouldNotify();
+  console.log(`# found, a picture, only complete answered 200 by something else: the page said ${JSON.stringify(first)}; in the queue ${kept.length}; requests ${JSON.stringify({ asked: during.asked - start.asked, put: during.put - start.put, completed: during.completed - start.completed, saved: during.saved })}; at the core ${arrivedBefore}; once the core answers: kind ${item.kind}, in the queue ${left.length}; would have notified ${JSON.stringify(notified)}`);
+  await page.close();
+  assert.equal(first, NOT_CORE[lang]);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].reached, true);
+  assert.ok(kept[0].image?.base64, 'the picture waits with it');
   assert.deepEqual({ asked: during.asked - start.asked, put: during.put - start.put, completed: during.completed - start.completed, saved: during.saved }, { asked: 1, put: 1, completed: 1, saved: 0 }, 'the save itself was not sent: complete was not the core\'s 204');
   assert.equal(arrivedBefore, 0);
   assert.equal(item.kind, 'image');
@@ -255,14 +326,14 @@ test('a picture whose upload and "complete" are both answered 200 by something e
   assert.deepEqual(notified, []);
 });
 
-test('a picture whose upload alone is answered 200 by something else: "complete" reaches the core, which says the bytes never came; the page says not saved with that reason, and nothing waits (extension#29)', T, async () => {
-  site.put('/picture-two.png', 'image/png', png(200, 320));
-  const pageUrl = `${site.url}/picture-behind-upload-only`;
+test('a picture whose upload alone is answered 204 with no body by something else: that is the answer the contract gives an upload that went through, so "complete" is asked; the core says the bytes never came; the page says not saved with that reason, and nothing waits (extension#36)', T, async () => {
+  site.put('/picture-four.png', 'image/png', png(180, 240));
+  const pageUrl = `${site.url}/picture-behind-upload-answered-204`;
   const page = await open(pageUrl);
   let first, kept;
   try {
-    backend.fake.state.inFront = { ...A_PAGE, where: (method) => method === 'PUT' };
-    await saveImage(page, pageUrl, `${site.url}/picture-two.png`);
+    backend.fake.state.inFront = { status: 204, body: '', where: (method) => method === 'PUT' };
+    await saveImage(page, pageUrl, `${site.url}/picture-four.png`);
     first = await firstSentence(page);
     await sleep(500);
     kept = await queued(pageUrl);
@@ -271,10 +342,9 @@ test('a picture whose upload alone is answered 200 by something else: "complete"
   }
   const arrived = (await atTheCore(pageUrl)).length;
   const notified = await wouldNotify();
-  console.log(`# found, a picture, only the PUT answered 200 by something else: the page said ${JSON.stringify(first)}; in the queue ${kept.length}; at the core ${arrived}; sent as a save ${savesOf(pageUrl).length} time(s); would have notified ${JSON.stringify(notified)}`);
+  console.log(`# found, a picture, only the PUT answered 204 by something else: the page said ${JSON.stringify(first)}; in the queue ${kept.length}; at the core ${arrived}; sent as a save ${savesOf(pageUrl).length} time(s); would have notified ${JSON.stringify(notified)}`);
   await page.close();
-  /* out loud, with the core's own reason: this is what was decided for this one step (the contract does not say what
-     the PUT's success looks like, spec#76), not a save kept for later */
+  /* out loud, with the core's own reason: what the upload step cannot tell, the step after it does */
   assert.equal(first, say('failed').replace('{reason}', NOT_ARRIVED[lang]));
   assert.equal(kept.length, 0);
   assert.equal(arrived, 0);

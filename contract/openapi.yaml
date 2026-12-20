@@ -1308,6 +1308,19 @@ paths:
         it fails. The same bytes asked for again once there is room are answered `upload`, or
         `stored` when the bytes are still there.
 
+        The upload itself is one request: PUT the bytes to `upload_url`. When it went through, the
+        answer is 204 with no body, and no other answer says so: a client takes 204 alone as an
+        upload that went through, and takes any other 2xx as an answer this service did not give.
+        Whether the bytes have arrived is not told by this answer; that is judged by
+        `POST /v1/assets/{id}/complete`.
+
+        Where uploads go, and what an upload that went through is answered with, never change
+        quietly: either change breaks the clients already released that go by the paragraph
+        above. Should uploads ever go somewhere else, this contract first gets a new field by
+        which a client can tell where its upload goes, then the browser extension, and whichever
+        other client goes by the 204, brings out a release that reads it, and only after that
+        does the place change.
+
         What counts towards the quota is what the user can still see: every stored file that an
         item the user still has, or a note, refers to, and every stored file nothing refers to yet
         (uploaded, waiting for its item). A file counts once, however many items and notes refer
@@ -1339,7 +1352,7 @@ paths:
                 properties:
                   asset_id: { type: string }
                   status: { type: string, enum: [stored, upload, over_quota] }
-                  upload_url: { type: string, format: uri, description: "PUT the bytes here within 10 minutes, with the same length and type." }
+                  upload_url: { type: string, format: uri, description: "PUT the bytes here within 10 minutes, with the same length and type. A PUT that went through is answered 204 with no body." }
                   expires_at: { type: string, format: date-time }
         "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }

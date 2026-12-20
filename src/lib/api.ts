@@ -44,12 +44,12 @@ export const isThisDevice: Is<{ device: Device }> = (b): b is { device: Device }
 export const isSaveResult: Is<SaveResult> = (b): b is SaveResult => obj(b) && among(b.status, 'saved', 'duplicate') && str(b.message_key) && str(b.message);
 /** POST /v1/assets (lines 1331-1343). */
 export const isUploadTicket: Is<UploadTicket> = (b): b is UploadTicket => obj(b) && str(b.asset_id) && among(b.status, 'stored', 'upload', 'over_quota');
-/** A success without a body: DELETE /v1/devices/me (lines 522-523), POST /v1/assets/{id}/complete (lines 1355-1356). */
+/** A success without a body: DELETE /v1/devices/me (lines 522-523), POST /v1/assets/{id}/complete (lines 1355-1356),
+    and the PUT to the upload address. The contract has no operation for that address; what it says about the PUT is
+    in the description of POST /v1/assets and of `upload_url` (spec commit b4c9ca6, lines 2026-2030 and 2081): a PUT
+    that went through is answered 204 with no body, a client goes by the 204 alone, and any other 2xx is an answer the
+    core did not give (extension#36). Whether the bytes have arrived is still told by the step after it, `complete`. */
 export const isNoContent: Is<null> = (b, status): b is null => status === 204;
-/** PUT to the upload address. The contract does not say what its success looks like (line 1342 is all it says about
-    the PUT), so its 2xx is not judged here. What tells is the step after it, `complete`: there the core itself checks
-    that the bytes arrived, and its success is 204 alone. */
-const notJudged: Is<null> = (b): b is null => true;
 
 export interface Conn {
   server: string;
@@ -109,9 +109,11 @@ export interface UploadTicket {
 export const requestUpload = (c: Conn, sha256: string, bytes: number, contentType: string) =>
   call(c, 'POST', '/v1/assets', isUploadTicket, { bearer: c.credential, json: { sha256, bytes, content_type: contentType } });
 
-/** The upload address is signed by the core and carries its own leave; the credential is not sent to it. */
+/** The upload address is signed by the core and carries its own leave; the credential is not sent to it.
+    Only a 204 is the core saying that the upload went through: any other 2xx is handed on as an answer that is not
+    the core's, and the save then waits in the queue as any other save does that got such an answer (extension#36). */
 export const uploadBytes = (c: Conn, uploadUrl: string, bytes: Blob, contentType: string) =>
-  call(c, 'PUT', new URL(uploadUrl, c.server).href, notJudged, { body: bytes, headers: { 'Content-Type': contentType } });
+  call(c, 'PUT', new URL(uploadUrl, c.server).href, isNoContent, { body: bytes, headers: { 'Content-Type': contentType } });
 
 export const completeUpload = (c: Conn, assetId: string) =>
   call(c, 'POST', `/v1/assets/${encodeURIComponent(assetId)}/complete`, isNoContent, { bearer: c.credential });
