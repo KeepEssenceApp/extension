@@ -38,8 +38,8 @@
   "why_status": { "message": "something went wrong at KeepEssence. Try again in a moment." },
 
   "opt_title": { "message": "Save to KeepEssence" },
-  "opt_how": { "message": "Click the KeepEssence button in the toolbar, or press $1: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you." },
-  "opt_how_nokey": { "message": "Click the KeepEssence button in the toolbar: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you." },
+  "opt_how": { "message": "Click the KeepEssence button in the toolbar, or press $1, to save the page you are on. Select some text first and it saves just that text, with the page’s title and address. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you." },
+  "opt_how_nokey": { "message": "Click the KeepEssence button in the toolbar to save the page you are on. Select some text first and it saves just that text, with the page’s title and address. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you." },
   "opt_how_nokey_hint": { "message": "No keyboard shortcut is set. Open Extensions › Manage extensions in the browser menu, then choose Keyboard shortcuts on the left to set one." },
   "opt_images": { "message": "Saved images are processed on your device first; the original isn't uploaded." },
   "opt_connect": { "message": "Connect" },

@@ -10,6 +10,13 @@ import { howLines } from '../../src/lib/how.ts';
 // extensions", and "Keyboard shortcuts" is on the left of that page, not in the menu. In Chinese the two browsers
 // name both places differently, so the one sentence gives Chrome's names, each with Edge's in brackets. The whole
 // Chinese sentence is the user-experience review's (the ticket's comment 7877956771).
+// extension#63: with text selected, a press saves that text as a page item, with the page's title and address. It
+// does not save the page and the text, which is how the first sentence used to read. What a press does is as it
+// was; the first sentence now says it. Chinese with a shortcut is the ticket's own sentence. English with a
+// shortcut, both languages without one, and README.md's cell are the user-experience review's (the ticket's comment
+// 8059113588): English says "in the toolbar", as this sentence did before, and has the curly apostrophe, not the
+// "on the toolbar" and the straight one of the ticket's first text; without a shortcut it has no comma before
+// "to save", so the clause that goes is ", or press $1," with the comma that closes it.
 type Lang = 'en' | 'zh_CN';
 const catalogue = (lang: Lang) =>
   JSON.parse(readFileSync(new URL(`../../src/_locales/${lang}/messages.json`, import.meta.url), 'utf8')) as Record<string, { message: string }>;
@@ -20,16 +27,16 @@ const t = (lang: Lang) => {
 };
 
 const WITH_A_KEY: Record<Lang, string> = {
-  zh_CN: '点工具栏上的 KeepEssence 按钮，或按 Alt+Shift+S：存入当前网页；有选中的文字时一起存入。在网页、选中的文字、链接或图片上点右键：存入它。存入了、之前存过，或者没存入，页面右下角都会说一句。',
-  en: 'Click the KeepEssence button in the toolbar, or press Alt+Shift+S: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you.',
+  zh_CN: '点工具栏上的 KeepEssence 按钮，或按 Alt+Shift+S：存入当前网页。先选中一段文字再点，存的就是这一段，带着这一页的标题和地址。在网页、选中的文字、链接或图片上点右键：存入它。存入了、之前存过，或者没存入，页面右下角都会说一句。',
+  en: 'Click the KeepEssence button in the toolbar, or press Alt+Shift+S, to save the page you are on. Select some text first and it saves just that text, with the page’s title and address. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you.',
 };
 const WITHOUT_A_KEY: Record<Lang, { lead: string; hint: string }> = {
   zh_CN: {
-    lead: '点工具栏上的 KeepEssence 按钮：存入当前网页；有选中的文字时一起存入。在网页、选中的文字、链接或图片上点右键：存入它。存入了、之前存过，或者没存入，页面右下角都会说一句。',
+    lead: '点工具栏上的 KeepEssence 按钮：存入当前网页。先选中一段文字再点，存的就是这一段，带着这一页的标题和地址。在网页、选中的文字、链接或图片上点右键：存入它。存入了、之前存过，或者没存入，页面右下角都会说一句。',
     hint: '快捷键还没设上。打开浏览器的「管理扩展程序」（Edge 是「管理扩展」），点左边的「键盘快捷键」（Edge 是「键盘快捷方式」），给它设一个。',
   },
   en: {
-    lead: 'Click the KeepEssence button in the toolbar: the current page is saved, with the selected text when there is one. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you.',
+    lead: 'Click the KeepEssence button in the toolbar to save the page you are on. Select some text first and it saves just that text, with the page’s title and address. Right-click a page, selected text, a link or an image: it is saved. Saved, already saved, or not saved: one sentence at the bottom right of the page tells you.',
     hint: 'No keyboard shortcut is set. Open Extensions › Manage extensions in the browser menu, then choose Keyboard shortcuts on the left to set one.',
   },
 };
@@ -53,7 +60,7 @@ test('without a shortcut, in English: the sentence does not mention one, and a s
 });
 
 test('without a shortcut the sentence is the one with a shortcut less its clause: what follows is the same (extension#24)', () => {
-  for (const [lang, clause] of [['zh_CN', '，或按 $1'], ['en', ', or press $1']] as const) {
+  for (const [lang, clause] of [['zh_CN', '，或按 $1'], ['en', ', or press $1,']] as const) {
     const messages = catalogue(lang);
     const how = messages.opt_how?.message ?? '';
     assert.equal(how.split(clause).length, 2, `${lang}: the clause of the shortcut is in the sentence once`);
@@ -86,4 +93,27 @@ test('nothing is left of "or press: no shortcut set": no entry is put where the 
     for (const key of ['opt_how_nokey', 'opt_how_nokey_hint']) assert.ok(!(messages[key]?.message ?? '$1').includes('$1'), `${lang} ${key} takes no substitution`);
     assert.ok(!Object.values(messages).some((m) => m.message === '还没设快捷键' || m.message === 'no shortcut set'), `${lang}: the old fragment is gone`);
   }
+});
+
+test('nothing is left of "the page is saved, with the selected text": not in either catalogue, not in README.md (extension#63)', () => {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  for (const old of ['一起存入', 'with the selected text when there is one', 'the current page is saved']) {
+    for (const lang of ['zh_CN', 'en'] as const) assert.ok(!Object.values(catalogue(lang)).some((m) => m.message.includes(old)), `${lang}: ${old}`);
+    assert.ok(!readme.includes(old), `README.md: ${old}`);
+  }
+});
+
+test('in English both sentences say "in the toolbar" and have the curly apostrophe, as the user-experience review settled it (extension#63)', () => {
+  for (const key of ['opt_how', 'opt_how_nokey']) {
+    const said = catalogue('en')[key]?.message ?? '';
+    assert.equal(said.split('in the toolbar').length, 2, `${key}: "in the toolbar", once`);
+    assert.equal(said.split('’').length, 2, `${key}: the curly apostrophe, once`);
+    assert.ok(!said.includes('on the toolbar') && !said.includes("'"), `${key}: not "on the toolbar", no straight apostrophe`);
+  }
+});
+
+test('README.md, the row of the toolbar button: with text selected it is that text that is saved, in the settled words (extension#63)', () => {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  const row = '| 点工具栏上的 KeepEssence 按钮，或按 `Alt+Shift+S`（Mac 上是 ⌥⇧S） | 当前网页：地址、标题。先选中一段文字再点，存的是这一段，带着这一页的标题和地址 |';
+  assert.equal(readme.split(`\n${row}\n`).length, 2, 'the row is in README.md once, whole');
 });
