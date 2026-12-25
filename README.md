@@ -10,7 +10,7 @@ Status: open for the internal beta. The version of the package you downloaded is
 
 | 你做的 | 存入的 |
 |---|---|
-| 点工具栏上的 KeepEssence 按钮，或按 `Alt+Shift+S`（Mac 上是 ⌥⇧S） | 当前网页：地址、标题；有选中的文字时一起存入 |
+| 点工具栏上的 KeepEssence 按钮，或按 `Alt+Shift+S`（Mac 上是 ⌥⇧S） | 当前网页：地址、标题。先选中一段文字再点，存的是这一段，带着这一页的标题和地址 |
 | 右键 › 存入这个网页到 KeepEssence | 当前网页 |
 | 选中文字，右键 › 存入选中的文字到 KeepEssence | 这段文字（保留换行），来源是当前网页 |
 | 在链接上右键 › 存入这个链接到 KeepEssence | 这个链接 |
