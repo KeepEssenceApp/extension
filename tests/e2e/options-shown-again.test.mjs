@@ -21,6 +21,17 @@
      4  what the page asks of what is stored when it is shown again: the lines, they alone, and it writes nothing;
         the worker is asked to take lines out only when one is to go, and it is the worker that writes
      5  becoming hidden does nothing, also when a line has had its seven days in the meantime
+     6  "Refused…" is said, and a line has had its seven days while the page was not shown: shown again, the line
+        is gone from the page and from what is stored and the "!" with it, the page still says "Refused…" beside
+        the button "Get another code", and the core was asked for no further code
+
+   Case 6 is what the ticket added after the first commit of this change was read (its comment 8099649216). It
+   was written before the script was changed for it, and it was red on the script as that commit left it
+   (1c9e2ba): the page shown again asked the worker to take the line out, the worker wrote the lines, and the page
+   followed that change of what is stored with all that it does when it is opened. No code was waited for, so it
+   started connecting again: a new code where "Refused…" had been said, one more code asked of the core, nothing
+   pressed. In case 6, as in all the others, the page is told by hand that it is hidden and shown (below): it is
+   not a real tab switch, and it does not stand for one.
 
    That a line whose seven days ended while the page was not shown is gone when it is shown again, also from what
    is stored, and the "!" with the last one, is case 4 of tests/e2e/not-saved-kept.test.mjs, as it was.
@@ -560,6 +571,57 @@ test('becoming hidden does nothing: the page reads nothing, sends nothing and wr
     await inWorker(() => chrome.storage.local.remove('notSaved'));
     await shows('no card', NO_LINES);
     await marked('no mark', '');
+    assert.deepEqual(await shownAsItIs(), ['visible', false], 'the browser\'s own two properties again');
+  }
+});
+
+/* ---------------------------------------------------------------- 6 */
+
+test('"Refused…" is said, and a line has had its seven days while the page was not shown: shown again, the line is gone from the page and from what is stored and the "!" with it, the page still says "Refused…" beside the button to get another code, and the core was asked for no further code and heard nothing (extension#80, its comment 8099649216; before, taking the line out ended in a new code; the page is told by hand that it is hidden and shown, which is not a real tab switch; a clock the case gives, no waiting)', T, async () => {
+  const T1 = Date.now();
+  const line = { key: 'made-up-80-refused-and-a-line-to-go', title: '编造的到期的一页', url: 'https://example.com/refused/a-line-to-go?step=2#part-3', at: T1 - SEVEN_DAYS + 1 };
+  const found = {};
+  try {
+    /* a code waits, and one line is there, one millisecond short of its seven days */
+    const code = await aWaitingCode();
+    await clockAt(T1);
+    await seed([line]);
+    await shows('the line', lines(row('编造的到期的一页', line.url)));
+    await marked('the mark', '!');
+    await sleep(400); // the page has followed the line that was put there
+    assert.equal((await side()).code, code, 'the code still waits');
+    /* the page is not shown; the code is refused elsewhere; the line has its seven days; the page is shown again */
+    await shownAs('hidden');
+    assert.equal((await backend.deny(code)).status, 204, 'the core took the refusal');
+    await saying('refused');
+    const before = await side();
+    assert.deepEqual(before, ended(code, 'refused'), 'the page says that the code was refused');
+    assert.deepEqual([(await kept()).map((l) => l.key), await mark()], [[line.key], '!'], 'the line is still there, and the mark');
+    await clockAt(T1 + 1);
+    const from = await fromNow();
+    await shownAs('visible');
+    await shows('the line that had its seven days gone, and the card with it', NO_LINES);
+    await keeps('and gone from what is stored', []);
+    await marked('and the "!" with the last line', '');
+    await sleep(WELL_PAST);
+    Object.assign(found, { before, after: await side(), card: await card(), kept: (await kept()).map((l) => l.key), mark: await mark(), ...(await since(from)) });
+    /* the three things, read together */
+    assert.deepEqual(
+      { card: found.card, kept: found.kept, mark: found.mark, after: found.after, codesAsked: found.codesAsked },
+      { card: NO_LINES, kept: [], mark: '', after: before, codesAsked: 0 },
+      'the line and the "!" are gone; "Refused…" and the button to get another code are as they were; no further POST /v1/device-codes',
+    );
+    assert.deepEqual(found.theCoreHeard, [], 'the core heard nothing');
+    /* it is the worker that took the line out: one change of what is stored, the lines, and nothing written by the page */
+    assert.deepEqual(found.changed, ['notSaved'], 'one change of what is stored: the lines');
+    assert.ok(!found.askedOfWhatIsStored.some((x) => /^(set|remove|clear) /.test(x)), `the page wrote nothing into what is stored: ${JSON.stringify(found.askedOfWhatIsStored)}`);
+    /* what was written into the document is the card of the lines going, and nothing of the side that connects */
+    assert.ok(found.written.length > 0 && found.written.every((w) => / in #not-saved(-line|-next|-list)?$/.test(w)), `written into the document: the card of the lines, and nothing else: ${JSON.stringify(found.written)}`);
+    assert.deepEqual(await wouldNotify(), [], 'nothing is handed to a notification');
+  } finally {
+    console.log(`# found, "Refused…" said and a line with its seven days over, the options page told that it is hidden and shown again, interface ${lang}: ${JSON.stringify(found)}`);
+    await clockAt(null);
+    await inWorker(() => chrome.storage.local.remove('notSaved'));
     assert.deepEqual(await shownAsItIs(), ['visible', false], 'the browser\'s own two properties again');
   }
 });
