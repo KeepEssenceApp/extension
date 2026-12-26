@@ -9,9 +9,10 @@
 
    The word is about the connection the button was pressed for. When the page shows another connection while that
    answer is still out (this browser was revoked, found out, and was connected again with a new code), the button
-   has its own word again at once. Whether it can be pressed then is NOT changed by extension#62: it stays disabled
-   until the old answer is back, as before. That is an open point on the ticket; the case below holds what the
-   page does today, so that a change of it shows.
+   has its own word again at once. extension#62 left when it can be pressed then as it was (disabled until the old
+   answer was back). extension#68 changed that: on the page of the new connection the button can be pressed at once,
+   and the answer that is still out is dropped. The fourth case below holds it, and the cases at the end of this
+   file press the button there.
 
    The words are the settled ones (extension#59 comment 8011672428, taken over by the ticket's body). They are held
    here as they were settled, for the language the build has, and the button is compared with them and with the
@@ -208,6 +209,25 @@ const theRest = () =>
     }
     return pieces;
   });
+
+/** extension#68. From now on, what the page itself asks of what is stored is noted: every reading, writing and taking
+    away, with the names it is about and nothing of what is stored under them. `noted` gives what was noted since. */
+const noting = () =>
+  options.evaluate(() => {
+    if (!globalThis.keNoted) {
+      globalThis.keNoted = [];
+      for (const what of ['get', 'set', 'remove']) {
+        const real = chrome.storage.local[what].bind(chrome.storage.local);
+        chrome.storage.local[what] = (...args) => {
+          const about = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]) ? Object.keys(args[0]) : [args[0]].flat();
+          globalThis.keNoted.push(`${what} ${about.join(',')}`);
+          return real(...args);
+        };
+      }
+    }
+    globalThis.keNoted.length = 0;
+  });
+const noted = () => options.evaluate(() => [...(globalThis.keNoted ?? ['nothing was noted'])]);
 
 /** "Disconnect" is pressed, and the request is on its way (kept as `h` says); when it was pressed */
 async function press(h) {
@@ -413,7 +433,7 @@ test('the options page, "Disconnect" that gets no answer: the button says "Disco
 
 /* ---------------------------------------------------------------- another connection while the answer is out */
 
-test('the options page, "Disconnect" whose answer is still out when this browser was revoked and connected again: on the page of the new connection the button has its own word, not "Disconnecting…"; it stays disabled until the old answer is back, as before, and then it can be pressed (extension#62)', T, async () => {
+test('the options page, "Disconnect" whose answer is still out when this browser was revoked and connected again: on the page of the new connection the button has its own word, not "Disconnecting…", and it can be pressed at once, not disabled and not faded; the old answer that comes back then changes nothing on the page and leaves the new connection as it is (extension#62; that it can be pressed at once: extension#68)', T, async () => {
   let h;
   try {
     const was = await connected();
@@ -437,21 +457,32 @@ test('the options page, "Disconnect" whose answer is still out when this browser
     const sentence = await word('opt_connected', (await stored('device'))?.name);
     const card = await options.locator('#connection').innerText(); // what the card shows, as a person reads it
     found.again = { button: await theButton(), view: await view(), connected: await options.locator('#connected-line').textContent(), theCardSaysDisconnecting: card.includes(WORDS[lang].waiting), theAnswerIsStillOut: h.answered === false };
+    const restAgain = await theRest();
+    const deviceAgain = await stored('device');
 
     /* the old answer is back */
+    await noting();
     const ms = await letGo(h, at);
+    const askedOfWhatIsStored = await noted();
     found.back = { button: await theButton(), view: await view(), line: await line().textContent(), holds: (await stored('credential')) === now ? 'the new connection' : 'not the new one', theCoreKnowsTheNew: (await atTheCore(now)) === 200 };
-    console.log(`# found, "Disconnect" whose answer is still out when this browser is connected again, interface ${lang}: ${JSON.stringify(found)}; let go ${ms} ms after the press`);
+    const restBack = await theRest();
+    console.log(`# found, "Disconnect" whose answer is still out when this browser is connected again, interface ${lang}: ${JSON.stringify(found)}; let go ${ms} ms after the press; pieces of text on the page besides the button's word: ${restAgain.length} before the old answer was back, ${restBack.length} after it; what the page asked of what is stored while the old answer came back: ${JSON.stringify(askedOfWhatIsStored)}`);
 
     assert.ok(sentence, 'the sentence "Connected…", from the words of this build');
     assert.deepEqual(found, {
       kept: { button: says('waiting'), view: 'connected' },
       notConnected: { button: says('own', { disabled: true, opacity: '0.5', seen: false }), view: 'connect' },
-      /* its own word. Disabled and faded: the page as it was before extension#62, which does not change when the
-         button can be pressed (the open point on the ticket) */
-      again: { button: says('own', { disabled: true, opacity: '0.5' }), view: 'connected', connected: sentence, theCardSaysDisconnecting: false, theAnswerIsStillOut: true },
+      /* its own word, and it can be pressed: not disabled, not faded (extension#68; until then it stayed disabled and
+         faded here until the old answer was back) */
+      again: { button: says('own'), view: 'connected', connected: sentence, theCardSaysDisconnecting: false, theAnswerIsStillOut: true },
       back: { button: says('own'), view: 'connected', line: '', holds: 'the new connection', theCoreKnowsTheNew: true },
     });
+    /* extension#68: the old answer changed nothing. The page has every piece of text it had, in the same order; what
+       is stored about the new connection is what it was; and the page did not so much as read what is stored */
+    assert.ok(restAgain.length > 5, 'the page has its text');
+    assert.deepEqual(restBack, restAgain);
+    assert.deepEqual(await stored('device'), deviceAgain);
+    assert.deepEqual(askedOfWhatIsStored, [], 'when the old answer came back the page read nothing that is stored, and changed nothing');
     assert.deepEqual(await wouldNotify(), []);
   } finally {
     await tidy(h);
@@ -646,3 +677,170 @@ test('the options page, the button "Disconnect" is as wide as the wider of its t
     await tidy(h);
   }
 });
+
+/* ---------------------------------------------------------------- pressed on the new connection while the old answer is out (extension#68) */
+
+/* extension#68. "Disconnect" was pressed and its answer is still out; this browser was revoked, found out, and was
+   connected again with a new code. Until now the button on the page of the new connection stayed disabled until the
+   old answer was back (20 seconds at the most). Now it can be pressed at once: a person who wants to disconnect is
+   not held up by an answer that does not come. The press is for the connection the page shows, and it is a press
+   like any other: the button says "Disconnecting…", disabled and faded, until ITS answer is back. The answer that
+   was out is dropped: whenever it comes, before or after the answer of the new press, nothing is done with it. The
+   page stays as it is, no "Not disconnected: …" is written, and nothing stored is read or changed.
+
+   The old answer can be one of three, as in answer-after-the-connection-changed.test.mjs. `core`: what the core
+   answered the old request with (null: it was never asked). What each would do if it were taken for an answer about
+   the connection the page shows: the first writes "Not disconnected: …" under the button, the other two end the
+   new connection in this browser while the core still knows it. */
+const OLD = {
+  page: { what: 'a page answers 401 in the place of the core', hold: { back: true, page: true }, core: null },
+  late: { what: "the request reaches the core late, and the core's own 401 says that it no longer knows the old connection", hold: { reach: true }, core: 401 },
+  done: { what: 'the core revoked the old connection at once (204), and the answer comes back late', hold: { back: true }, core: 204 },
+};
+
+/** "Disconnect" is pressed on the connection the page shows and the request, or its answer, is kept as `old` says;
+    the core no longer knows that connection (revoked on its devices page, here by the device itself, unless the
+    kept request has done it); the browser finds out, and is connected again with a new code on the same page. The
+    old answer is still out. */
+async function connectedAgainWhileOut(old, n) {
+  const was = await connected();
+  const h = hold(old.hold);
+  const at = await press(h);
+  try {
+    if (old.core === 204) await until('the core to have revoked', () => h.core === 204);
+    else assert.equal((await call('DELETE', ABOUT_THIS_BROWSER, { credential: was })).status, 204);
+    assert.equal(await atTheCore(was), 401, 'the core no longer knows the old connection');
+    await findsOut(n);
+    assert.equal((await approve(await aCode())).status, 200);
+    await until('the connected view', async () => (await view()) === 'connected', 30000);
+    await nothingWaits();
+    await until('the page to say so', () => options.locator('#queued-line').isHidden());
+    const now = await stored('credential');
+    assert.ok(now && now !== was, 'a new connection, not the one the button was pressed on');
+    assert.equal(h.answered, false, 'the old answer is still out');
+    return { was, now, h, at };
+  } catch (e) {
+    await tidy(h);
+    throw e;
+  }
+}
+
+/** the page of the connection `now` as a person sees it around the button, and what this browser and the core hold */
+const around = async (now) => ({
+  button: await theButton(),
+  view: await view(),
+  connected: await options.locator('#connected-line').textContent(),
+  line: await line().textContent(),
+  lineSeen: await line().isVisible(),
+  holds: (await stored('credential')) === now ? 'the new connection' : (await stored('credential')) ? 'another one' : 'no connection',
+  theCoreKnowsTheNew: (await atTheCore(now)) === 200,
+});
+
+test('the options page, "Disconnect" pressed on the page of the new connection while the answer of the old one is still out: the button can be pressed, it says "Disconnecting…" while its own answer is out, and the new connection is disconnected; the old answer that comes back afterwards changes nothing on the page, and no sentence is written (extension#68)', T, async () => {
+  let old, mine;
+  try {
+    const again = await connectedAgainWhileOut(OLD.page, '68-first');
+    old = again.h;
+    const sentence = await word('opt_connected', (await stored('device'))?.name);
+    const found = { again: { ...(await around(again.now)), theOldAnswerIsOut: !old.answered } };
+    /* said here, before the press: a button that cannot be pressed would only be pressed once the old request is
+       given up, and the case would be about something else */
+    assert.deepEqual(found.again.button, says('own'), 'on the page of the new connection the button can be pressed: not disabled, not faded');
+
+    /* pressed, for the connection the page shows; the core revokes it at once (204), and that answer is kept on its
+       way back */
+    mine = hold({ back: true });
+    const pressed = await press(mine);
+    await until('the core to have revoked the new connection', () => mine.core === 204);
+    found.pressed = { button: await theButton(), view: await view(), line: await line().textContent(), lineSeen: await line().isVisible(), theOldAnswerIsOut: !old.answered };
+    await letGo(mine, pressed);
+    await until('the connect view', async () => (await view()) === 'connect');
+    const code = await aCode();
+    const notConnected = async () => ({ button: await theButton(), view: await view(), line: await line().textContent(), lineSeen: await line().isVisible(), holds: (await stored('credential')) ? 'a connection' : 'no connection', device: (await stored('device')) ?? null, sameCode: (await shortCode()) === code });
+    found.disconnected = { ...(await notConnected()), theCoreKnowsTheNew: (await atTheCore(again.now)) === 200, theOldAnswerIsOut: !old.answered };
+    const restDisconnected = await theRest();
+
+    /* the old answer comes back now: a page's 401, which says nothing about any connection */
+    const ms = await letGo(old, again.at);
+    found.afterTheOld = await notConnected();
+    const restAfterTheOld = await theRest();
+    const notDisconnected = await word('opt_disconnect_unreachable');
+    console.log(`# found, "Disconnect" pressed on the new connection while the old answer is out, interface ${lang}: ${JSON.stringify(found)}; the old answer was let go ${ms} ms after its press; the core answered the new request with ${mine.core}, the old one with ${old.core}`);
+
+    assert.ok(sentence && notDisconnected, 'the sentences, from the words of this build');
+    const gone = { button: says('own', { seen: false }), view: 'connect', line: '', lineSeen: false, holds: 'no connection', device: null, sameCode: true };
+    assert.deepEqual(found, {
+      again: { button: says('own'), view: 'connected', connected: sentence, line: '', lineSeen: false, holds: 'the new connection', theCoreKnowsTheNew: true, theOldAnswerIsOut: true },
+      /* a press like any other: the word of extension#62, disabled and faded, while its own answer is out */
+      pressed: { button: says('waiting'), view: 'connected', line: '', lineSeen: false, theOldAnswerIsOut: true },
+      disconnected: { ...gone, theCoreKnowsTheNew: false, theOldAnswerIsOut: true },
+      afterTheOld: gone,
+    });
+    assert.equal(old.core, null, 'the old request was answered by a page: the core was never asked');
+    assert.ok(restDisconnected.length > 5, 'the page has its text');
+    assert.deepEqual(restAfterTheOld, restDisconnected);
+    assert.ok(!restAfterTheOld.some((piece) => piece.includes(notDisconnected)), 'no "Not disconnected: …" anywhere on the page');
+    assert.deepEqual(await wouldNotify(), []);
+  } finally {
+    await tidy(mine);
+    await tidy(old);
+  }
+});
+
+for (const key of ['done', 'late', 'page']) {
+  const answer = OLD[key];
+  test(`the options page, "Disconnect" pressed on the page of the new connection, and the old answer comes back while the answer of the new press is out; ${answer.what}: the page stays as it is ("Disconnecting…" for the new press, disabled and faded), nothing is written, the new connection is left as it is; then the new answer is back and this browser is not connected any more (extension#68)`, T, async () => {
+    let old, mine;
+    try {
+      const again = await connectedAgainWhileOut(answer, `68-${key}`);
+      old = again.h;
+      const sentence = await word('opt_connected', (await stored('device'))?.name);
+      const device = await stored('device');
+      const found = { again: await around(again.now) };
+      assert.deepEqual(found.again.button, says('own'), 'on the page of the new connection the button can be pressed: not disabled, not faded');
+
+      /* pressed, for the connection the page shows; that request is kept before it reaches the core */
+      mine = hold({ reach: true, back: true });
+      const pressed = await press(mine);
+      found.pressed = await around(again.now);
+      const restPressed = await theRest();
+      assert.deepEqual([old.answered, mine.answered], [false, false], 'both answers are out');
+
+      /* the old answer comes back while the new one is out */
+      await noting();
+      const ms = await letGo(old, again.at);
+      const askedOfWhatIsStored = await noted();
+      found.afterTheOld = await around(again.now);
+      const restAfterTheOld = await theRest();
+      const deviceAfterTheOld = await stored('device');
+      const theNewRequestIsStillKept = mine.core === null && !mine.answered;
+
+      /* the new request goes on to the core, which revokes the new connection; the answer is back */
+      await letGo(mine, pressed);
+      await until('the connect view', async () => (await view()) === 'connect');
+      found.disconnected = { button: await theButton(), view: await view(), line: await line().textContent(), holds: (await stored('credential')) ? 'a connection' : 'no connection', theCoreKnowsTheNew: (await atTheCore(again.now)) === 200 };
+      console.log(`# found, the old answer back while the answer of a press on the new connection is out (${answer.what}), interface ${lang}: ${JSON.stringify(found)}; the old answer was let go ${ms} ms after its press; the core answered the old request with ${old.core}, the new one with ${mine.core}; what the page asked of what is stored while the old answer came back: ${JSON.stringify(askedOfWhatIsStored)}`);
+
+      assert.ok(sentence, 'the sentence "Connected…", from the words of this build');
+      const theNew = { view: 'connected', connected: sentence, line: '', lineSeen: false, holds: 'the new connection', theCoreKnowsTheNew: true };
+      assert.deepEqual(found, {
+        again: { button: says('own'), ...theNew },
+        pressed: { button: says('waiting'), ...theNew },
+        /* nothing was done with the old answer: the button is still the one of a press whose answer is out */
+        afterTheOld: { button: says('waiting'), ...theNew },
+        disconnected: { button: says('own', { seen: false }), view: 'connect', line: '', holds: 'no connection', theCoreKnowsTheNew: false },
+      });
+      assert.equal(old.core, answer.core, 'the old answer that was kept is the one this case is about');
+      assert.ok(theNewRequestIsStillKept, 'the new request had not reached the core when the old answer came back');
+      assert.equal(mine.core, 204, 'the core itself revoked the new connection, for the new press');
+      assert.ok(restPressed.length > 5, 'the page has its text');
+      assert.deepEqual(restAfterTheOld, restPressed);
+      assert.deepEqual(deviceAfterTheOld, device, 'what is stored about the new connection is what it was');
+      assert.deepEqual(askedOfWhatIsStored, [], 'when the old answer came back the page read nothing that is stored, and changed nothing');
+      assert.deepEqual(await wouldNotify(), []);
+    } finally {
+      await tidy(mine);
+      await tidy(old);
+    }
+  });
+}
