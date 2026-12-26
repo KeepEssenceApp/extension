@@ -13,6 +13,10 @@
      in chrome.storage.local and the sentence says so; it goes out later, silently. Only the
      core's own refusal ends a save: an answer that is not the core's never removes a queued one
      (extension#13, extension#14).
+   - A queued page that carried selected text and is answered "already saved" when it goes out:
+     the selected text is saved as an item of its own, by the step a press that is answered at
+     once takes (extension#39). Nothing is said then, and no page is gone into: nobody pressed
+     anything (extension#41).
    - Text that looks like a password is asked about first (rule B4), with the patterns the core
      served at GET /v1/meta.
    - This is a save-only device: nothing the user saved is ever read back (rule B11).
@@ -22,13 +26,13 @@ import { LIMITS, SAVE_MESSAGES } from './generated/contract.ts';
 import * as api from './lib/api.ts';
 import { imageFrames } from './lib/frames.ts';
 import { fromBase64, prepareImage } from './lib/image.ts';
-import { imageAsLink, menuTarget, MENUS, nameOf, pageProblem, pageRequest, selectionOf, type Entry, type MenuInfo, type NoSave } from './lib/items.ts';
+import { imageAsLink, menuTarget, MENUS, nameOf, pageProblem, pageRequest, type Entry, type MenuInfo, type NoSave } from './lib/items.ts';
 import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
 import { keptAt, lineOf, withLine, withoutLine } from './lib/notsaved.ts';
-import { enqueue, flush, onDirect, onReplay, type Ended, type Refusal } from './lib/queue.ts';
+import { enqueue, flush, onDirect, replay, selectionLeft, type Answer, type Ended, type Refusal } from './lib/queue.ts';
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
-import type { Meta, NotSaved, PendingSave, SaveRequest, SaveResult } from './lib/types.ts';
+import type { Meta, NotSaved, PendingSave, SaveRequest } from './lib/types.ts';
 import { grabImage, readSelection, showToast, type ToastOptions } from './page.ts';
 
 const t = (name: string, subs?: string | string[]) => chrome.i18n.getMessage(name, subs) || name;
@@ -143,7 +147,7 @@ const fail = (tabId: number | undefined, why: string, server?: string, said?: Sa
     if it comes to saying that it was not saved: the core's sentence, closed as a sentence is (lib/messages.ts,
     `closed`); or, when the answer gave none, this extension's own words for that. extension#44: those words do not
     show the status; a person can do nothing with the number. */
-type Sent = { kind: 'answered'; result: SaveResult } | ({ kind: 'refused'; reason: string } & Refusal);
+type Sent = Answer; // the shape is the queue's (lib/queue.ts): a save that waits is sent by the same function
 
 const refused = (r: { status: number; code: string; message: string }, at: Refusal['at']): Sent => ({
   kind: 'refused',
@@ -256,7 +260,11 @@ const ended = async (x: Ended, server: string): Promise<void> => {
   return x.gaveUp ? gaveUp(undefined, x.entry) : tell(undefined, { type: 'failed', reason: x.reason }, server);
 };
 
-/** Sends what is waiting, silently. Only a save that ended without being saved is spoken about. */
+/** Sends what is waiting, silently. Only a save that ended without being saved is spoken about.
+    extension#41: a queued page that carried selected text and is answered "already saved" has that text sent
+    after it, as an item of its own (lib/queue.ts, `replay`). That is silent too, whatever the core answers, and
+    nothing on this path goes into a page or asks the browser about one: nobody pressed anything, and a page is
+    only ever gone into after a press. */
 async function flushQueue(): Promise<void> {
   const server = await serverAddress();
   const { credential } = await read('credential');
@@ -264,10 +272,7 @@ async function flushQueue(): Promise<void> {
   const conn: api.Conn = { server, lang: lang(), credential };
   const report = await withQueue(async (queue) => {
     if (!queue.length) return { queue, value: null };
-    const r = await flush(queue, async (entry) => {
-      const s = await send(conn, entry);
-      return s.kind === 'answered' ? { kind: 'done' } : onReplay(s, s.reason);
-    });
+    const r = await flush(queue, (entry) => replay(entry, (e) => send(conn, e)));
     return { queue: r.remaining, value: r };
   });
   if (!report) return;
@@ -318,9 +323,11 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
        request, so "already saved" alone would be said while the selected text is nowhere. The selection goes out by
        itself, as the right-click menu sends it, and what is said is one sentence about both. The text was held to
        the rule about what looks like a password before the page's request left (saveRequest), so it is not asked
-       about again, and it never leaves unasked. */
-    const selection = sent.result.status === 'duplicate' ? selectionOf(entry.request) : null;
-    if (selection) return deliver(newSave(selection), tabId, server, pageWasSaved());
+       about again, and it never leaves unasked.
+       extension#41: which save that is, and under which key it goes, is decided in one place (lib/queue.ts,
+       `selectionLeft`), the same for a queued page that is sent again later (`flushQueue`). */
+    const selection = selectionLeft(entry, sent.result);
+    if (selection) return deliver(selection, tabId, server, pageWasSaved());
     await tell(tabId, { type: 'answered', result: sent.result }, server, said);
     void flushQueue();
     return;

@@ -191,3 +191,24 @@ test('a text saved again is a duplicate by its words, wherever it came from; a l
   const other = await save({ kind: 'text', text: `${words} And one more sentence.` }, 'made-up-key-3904');
   assert.deepEqual([other.status, other.data.status], [201, 'saved']);
 });
+
+/* extension#41: the switch the browser cases use for a save that the core took and whose answer never arrived. */
+test('for the tests: an answer can be held back after the save was written; a client that is gone by then gets nothing, and the same key is answered the first answer, with one item', async () => {
+  const before = await items();
+  const request = { kind: 'text', text: 'A made-up sentence that is held back.', url: 'https://example.org/a-made-up-page-for-the-held-answer' };
+  let release = () => {};
+  const held: unknown[] = [];
+  core.state.holdAnswer = (r) => (held.push(r), new Promise<void>((ok) => (release = ok)));
+  const gone = new AbortController();
+  const first = fetch(`${url}/v1/items`, { method: 'POST', signal: gone.signal, headers: { Authorization: `Bearer ${MANAGE_CREDENTIAL}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'made-up-key-0201' }, body: JSON.stringify(request) }).then((r) => r.status, () => 'no answer');
+  for (let i = 0; i < 200 && !held.length; i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.deepEqual(held, [request], 'it is the save that is held');
+  assert.equal(await items(), before + 1, 'written before the answer is sent');
+  gone.abort(); // the client goes away without its answer
+  assert.equal(await first, 'no answer');
+  core.state.holdAnswer = null;
+  release();
+  const again = await call('POST', '/v1/items', request, { 'Idempotency-Key': 'made-up-key-0201' });
+  assert.equal(again.status, 201, 'the first answer: saved');
+  assert.equal(await items(), before + 1, 'one item');
+});

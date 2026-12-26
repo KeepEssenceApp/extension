@@ -84,10 +84,16 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
        core's answer, no `error.code`. `where(method, path)`, when given, says which requests are answered so
        instead of "every one under /v1/" (the PUT to the upload address is not under /v1/).
        `stillWorking`: a save is answered 409 `conflict`, as a core does while it still holds the same
-       Idempotency-Key; nothing is written and nothing is kept under the key. */
+       Idempotency-Key; nothing is written and nothing is kept under the key.
+       `holdAnswer(request)`: for the tests of a save that the core took and whose answer never reached the client
+       (extension#41). When given, it is waited for after the save was written and its answer kept under the key,
+       and before the answer is sent: a client that is gone by then gets nothing, and the same key sent again is
+       answered the first answer. `request` is the body of the save. */
     /** @type {{ status: number, body?: string, type?: string, headers?: Record<string, string>, where?: (method: string, path: string) => boolean } | null} */
     inFront: null,
     stillWorking: false,
+    /** @type {((request: Record<string, unknown>) => unknown) | null} */
+    holdAnswer: null,
   };
   state.devices.set(MANAGE_CREDENTIAL, { id: 'dev_manage', name: 'Fake manage device', category: 'client', client: 'web', tier: 'manage', created_at: new Date().toISOString(), last_used_at: null });
   let base = '';
@@ -245,6 +251,7 @@ export function createFakeCore({ contractPath = join(here, '../contract/openapi.
         answer = { status: 201, body: result('saved', 'saved', lang, { item_id: item.id, ...(asset ? { image_stored: true } : {}) }) };
       }
       state.idempotency.set(`${d.id} ${key}`, answer);
+      if (state.holdAnswer) await state.holdAnswer(r);
       return send(res, answer.status, answer.body);
     }
     if (req.method === 'POST' && path === '/v1/assets') {
