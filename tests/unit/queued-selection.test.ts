@@ -134,8 +134,11 @@ test('the selection\'s own save could not go out, or was refused: the queued sav
 /** A core as far as these cases need one: the first answer for a key is the answer for that key from then on; a
     page is the same page by its address, a text the same text by its words. `trouble(entry, n)`, when it returns an
     answer for the n-th request, is what comes back instead; with `after: true` the core has taken the save first
-    (the answer was lost on the way back). */
-function core(trouble: (e: PendingSave, n: number) => (Answer & { after?: true }) | null = () => null) {
+    (the answer was lost on the way back). `answers` is what it keeps: one answer for each key it has seen.
+    With `byWords: false` a text is told apart by nothing but its key: no core is like that, and it is here so that
+    what a case holds is held by the key alone and not by the words (a real core, and the fake one, take a text that
+    is saved again as a duplicate by its words, which would hide a key that changed). */
+function core(trouble: (e: PendingSave, n: number) => (Answer & { after?: true }) | null = () => null, { byWords = true } = {}) {
   const answers = new Map<string, SaveResult>();
   const items: SaveRequest[] = [];
   const requests: { key: string; kind: string }[] = [];
@@ -144,7 +147,7 @@ function core(trouble: (e: PendingSave, n: number) => (Answer & { after?: true }
   const take = (e: PendingSave): SaveResult => {
     const first = answers.get(e.key);
     if (first) return first;
-    const twin = items.find((i) => i.kind === e.request.kind && (e.request.kind === 'link' ? i.url === e.request.url : (i.text ?? '').trim() === (e.request.text ?? '').trim()));
+    const twin = items.find((i) => i.kind === e.request.kind && (e.request.kind === 'link' ? i.url === e.request.url : byWords && (i.text ?? '').trim() === (e.request.text ?? '').trim()));
     const result: SaveResult = twin ? THERE : { ...SAVED, item_id: `item_${items.length + 1}` };
     if (!twin) items.push(e.request);
     answers.set(e.key, result);
@@ -154,6 +157,7 @@ function core(trouble: (e: PendingSave, n: number) => (Answer & { after?: true }
     items,
     requests,
     heard,
+    answers,
     send: async (e: PendingSave): Promise<Answer> => {
       requests.push({ key: e.key, kind: e.request.kind });
       const t = trouble(e, requests.length);
@@ -254,6 +258,85 @@ test('the core refuses the selection\'s save: the queued save ended with the cor
   assert.deepEqual([r.remaining.length, r.sent], [0, 1], 'the one behind it goes on');
   assert.deepEqual(lineOf(r.rejected[0]!, 456), { key: KEY, title: TITLE, url: PAGE, at: 456 });
   assert.ok(!JSON.stringify(lineOf(r.rejected[0]!, 456)).includes(WORDS), 'the selected text is not kept in the line');
+});
+
+/* ---------------------------------------------------------------- the two points cto asked to be pinned (the ticket, comment 8098057332) */
+
+/* (a) The same page with the same selected text, sent again several times: the key does not change, and one item is
+   saved. Against a core that would take the same words twice, so that "one item" is held by the key: with a key
+   that changed, this core has an item for every time the text arrived. */
+test('(a) the same press sent again and again (the answer lost, a new worker, a 503, two looks at once): the selection goes out under one key every time, and one item is saved, at a core that would take the same words twice (extension#41)', async () => {
+  const c = core((e, n) => (n === 2 ? { ...refused(0), after: true } : n === 4 ? refused(503) : null), { byWords: false });
+  c.items.push({ kind: 'link', url: PAGE });
+  /* 1: the core takes the text; its answer is lost */
+  let r = await look([page()], c);
+  assert.deepEqual([r.remaining.length, texts(c).length], [1, 1]);
+  /* 2: a new worker reads the queue as it was stored; this time the text's save is answered 503 */
+  r = await look(JSON.parse(JSON.stringify(r.remaining)) as PendingSave[], c);
+  assert.deepEqual([r.remaining.length, texts(c).length], [1, 1]);
+  /* 3 and 4: two looks at the same queue at once */
+  const [x, y] = await Promise.all([look(r.remaining, c), look(r.remaining, c)]);
+  assert.deepEqual([x.sent, y.sent, x.remaining.length, y.remaining.length], [1, 1, 0, 0]);
+
+  const keysOf = (kind: string) => [...new Set(c.requests.filter((q) => q.kind === kind).map((q) => q.key))];
+  assert.equal(c.requests.filter((q) => q.kind === 'text').length, 4, 'the text went out four times');
+  /* read together, so that what is wrong is seen whole: a key that changed shows here as several keys and as
+     several items */
+  assert.deepEqual(
+    { the_keys_of_the_text: keysOf('text'), the_keys_of_the_page: keysOf('link'), texts_at_the_core: texts(c).length },
+    { the_keys_of_the_text: [`${KEY}:selection`], the_keys_of_the_page: [KEY], texts_at_the_core: 1 },
+    'the text under one key every time, the page under its own every time, and one item',
+  );
+  assert.deepEqual(c.heard.filter(([key]) => key !== KEY), [[`${KEY}:selection`, 'saved'], [`${KEY}:selection`, 'saved']], 'whenever it is answered, it is the first answer');
+});
+
+/* (b) The selection's save and the page's save are each told apart on their own: two keys, two records, two
+   answers. Neither is answered from the other's record, and neither keeps the other from being sent. */
+test('(b) two keys, two records, two answers: the page answered "already saved" does not keep the selection from being taken; sent again, each is answered from its own record, never from the other\'s (extension#41)', async () => {
+  const c = core((e, n) => (n === 2 ? { ...refused(0), after: true } : null));
+  c.items.push({ kind: 'link', url: PAGE });
+  let r = await look([page()], c); // the page: "already saved"; the text: taken, its answer lost
+  assert.equal(r.remaining.length, 1);
+  r = await look(r.remaining, c); // both again
+  assert.equal(r.remaining.length, 0);
+  await look([page()], c); // and once more, as a second replay of the same press would be
+  assert.deepEqual(
+    c.heard,
+    [
+      [KEY, 'duplicate'],
+      [KEY, 'duplicate'],
+      [`${KEY}:selection`, 'saved'],
+      [KEY, 'duplicate'],
+      [`${KEY}:selection`, 'saved'],
+    ],
+    'the page hears the page\'s answer and the text the text\'s, every time',
+  );
+  assert.deepEqual([...c.answers.keys()].sort(), [KEY, `${KEY}:selection`].sort(), 'two keys, two records');
+  const [ofThePage, ofTheText] = [c.answers.get(KEY)!, c.answers.get(`${KEY}:selection`)!];
+  assert.deepEqual([ofThePage.status, ofTheText.status], ['duplicate', 'saved'], 'two answers');
+  assert.notEqual(ofTheText.item_id, ofThePage.item_id, 'the text\'s record names the text\'s item, not the page\'s');
+  assert.equal(texts(c).length, 1);
+});
+
+test('(b) neither stands in the other\'s way: a selection that was there already ends the queued save as done, not as one that failed; a page that could not be answered leaves the selection unsent and not done, and both go out the next time (extension#41)', async () => {
+  /* the text is at the core already, and so is the page */
+  const known = core();
+  known.items.push({ kind: 'link', url: PAGE }, { kind: 'text', text: WORDS });
+  let r = await look([page(), plainPage('behind-it-0003')], known);
+  assert.deepEqual(r, { sent: 2, remaining: [], rejected: [], stopped: 'empty' }, 'done: nothing waits, nothing ended unsaved, and the one behind it went out');
+  assert.deepEqual(known.heard.slice(0, 2), [[KEY, 'duplicate'], [`${KEY}:selection`, 'duplicate']], 'each of the two was there, and each is told so on its own');
+  assert.equal(texts(known).length, 1, 'nothing is added');
+
+  /* the page gets no answer of the core's the first time (503) */
+  const c = core((e, n) => (n === 1 ? refused(503) : null));
+  c.items.push({ kind: 'link', url: PAGE });
+  r = await look([page()], c);
+  assert.deepEqual(c.requests, [{ key: KEY, kind: 'link' }], 'the selection is not sent before the page was answered');
+  assert.deepEqual(r.remaining, [{ ...page(), reached: true }], 'the page waits as it was, with the selected text in it: nothing of it counts as done');
+  assert.deepEqual([r.sent, r.rejected.length, texts(c).length], [0, 0, 0]);
+  r = await look(r.remaining, c);
+  assert.deepEqual([r.sent, r.remaining.length, r.rejected.length, texts(c).length], [1, 0, 0, 1], 'the next time both go out, and the text is saved');
+  assert.deepEqual(c.requests.map((q) => q.key), [KEY, KEY, `${KEY}:selection`]);
 });
 
 /* ---------------------------------------------------------------- nobody pressed anything: no page is gone into */

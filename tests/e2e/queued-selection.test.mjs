@@ -19,7 +19,8 @@
        a line on the options page, the "!" on the button, and what is said outside the page.
 
    Not sent twice: whatever happens between the two requests (no answer, a core that took the text and whose answer
-   never arrived because the worker was stopped, two looks at the queue at once), the text is at the core once.
+   never arrived because the worker was stopped, two looks at the queue at once), the text is at the core once. And
+   the two saves are two keys at the core, each with its own record and its own answer (read there, in one case).
 
    In a real Chromium with the unpacked test build, against the fake core on this machine. The packaged build, with a
    real press of the toolbar button and no permission but its own: tests/e2e/queued-selection-packaged.test.mjs.
@@ -626,6 +627,82 @@ test('the queue is looked at again and again while the answer about the selected
   assert.deepEqual(savesOf(pageUrl).slice(sentBefore), [['link', key], ['text', `${key}:selection`]], 'one request each');
   assert.deepEqual((await atTheCore(pageUrl)).filter((i) => i.kind === 'text').map((i) => i.body), [words]);
   assert.deepEqual(await wouldNotify(), []);
+  await page.close();
+});
+
+/* The two points cto asked to be pinned (the ticket, comment 8098057332): (a) the same page with the same selected
+   text sent again several times: the key does not change, and one item is saved; (b) the selection's save and the
+   page's save are each told apart on their own, and neither stands in the other's way.
+   Read at the fake core itself: what it keeps under each Idempotency-Key. As a real core, the fake one also takes
+   a text that is saved again as a duplicate by its words, so "one item" alone would not tell a key that stays from
+   a key that changes; what it keeps does: one record under the page's key and one under the text's, each with its
+   own answer, and no third. */
+test('the same press sent four times (a 503 for the page; a 503 for the text; then the text taken and its answer lost with the worker; then answered): the page goes out under its key and the text under its own every time; the core keeps two records, one for each key, each with its own answer, and no third; one text (extension#41)', T, async () => {
+  const pageUrl = await savedElsewhere('/q41-two-keys');
+  const page = await open(pageUrl);
+  const { words, key } = await pressedWithSelectionNoAnswer(page, pageUrl, 'two-keys');
+  const sentBefore = savesOf(pageUrl).length;
+  const sent = () => savesOf(pageUrl).slice(sentBefore);
+  const textsSent = () => sent().filter(([kind]) => kind === 'text').length;
+  /* what the core keeps that it did not keep before this press: the key, and the answer kept under it */
+  const keptBefore = new Set(backend.fake.state.idempotency.keys());
+  const kept = () => [...backend.fake.state.idempotency].filter(([k]) => !keptBefore.has(k)).map(([k, answer]) => [k.split(' ').at(-1), answer.status, answer.body.status, answer.body.item_id]);
+  const [thePage] = await atTheCore(pageUrl);
+  const ofThePage = [key, 200, 'duplicate', thePage.id];
+
+  /* 0: the page itself gets a 503 from what stands in front of the core. The text is not sent, and nothing of the
+        save counts as done: the page waits as it was, with the text in it */
+  backend.fake.state.inFront = { status: 503, body: 'made-up: busy', where: (method, path) => method === 'POST' && path === '/v1/items' };
+  await wake();
+  await until('the page to have been sent', () => sent().length >= 1);
+  await until('the page to wait, as one that something answered', async () => (await queued(pageUrl))[0]?.reached === true);
+  assert.deepEqual(sent(), [['link', key]], 'the text is not sent before the page was answered');
+  assert.deepEqual((await queued(pageUrl)).map((e) => [e.key, e.request.kind, e.request.text]), [[key, 'link', words]], 'the page waits as it was, with the selected text in it');
+  assert.deepEqual(kept(), [], 'nothing reached the core');
+
+  /* 1: the page is answered "already saved"; the text gets a 503 */
+  onlyTheSecondSave({ status: 503, body: 'made-up: busy' });
+  await wake();
+  await until('the text to have been sent', () => textsSent() === 1);
+  await until('the look at the queue to be over', async () => (await kinds(pageUrl)).length === 1 && kept().length === 1 && (await queued(pageUrl)).length === 1);
+  await sleep(300);
+  assert.deepEqual(kept(), [ofThePage], 'the page\'s key has its record; the text never reached the core');
+  assert.deepEqual(await kinds(pageUrl), ['link']);
+  assert.deepEqual((await queued(pageUrl)).map((e) => [e.key, e.request.text]), [[key, words]], 'the page still waits, with the text');
+
+  /* 2: the page is answered from its record; that does not keep the text from being sent and taken. The core
+        writes the text and keeps its answer back, and the worker is stopped */
+  let release = () => {};
+  backend.fake.state.holdAnswer = (request) => (request.kind === 'text' && request.url === pageUrl ? new Promise((ok) => (release = ok)) : undefined);
+  try {
+    await goesOut();
+    await until('the text to be at the core', async () => (await kinds(pageUrl)).includes('text'));
+    await stopWorker();
+  } finally {
+    backend.fake.state.holdAnswer = null;
+    release(); // the answer goes nowhere
+  }
+  const theText = (await atTheCore(pageUrl)).find((i) => i.kind === 'text');
+  const ofTheText = [`${key}:selection`, 201, 'saved', theText.id];
+  assert.notEqual(theText.id, thePage.id);
+  assert.deepEqual(kept(), [ofThePage, ofTheText], 'two keys, two records, two answers: the page\'s names the page\'s item, the text\'s names the text\'s');
+  assert.deepEqual((await queued(pageUrl)).map((e) => e.key), [key], 'this browser has no answer about the text: the page still waits');
+
+  /* 3: a new worker sends both again; each is answered from its own record */
+  await page.bringToFront();
+  const [seen] = await during([page], async () => {
+    await wake();
+    await emptied(pageUrl);
+  });
+  assert.deepEqual(seen, [], 'nothing is said');
+  assert.ok(textsSent() >= 3 && sent().length >= 7, `the page went out four times and the text three: ${JSON.stringify(sent())}`);
+  assert.ok(sent().every(([kind, k]) => k === (kind === 'link' ? key : `${key}:selection`)), `every request under the same two keys: ${JSON.stringify(sent())}`);
+  assert.deepEqual(kept(), [ofThePage, ofTheText], 'the same two records, as they were: no third key reached the core, and neither answer changed');
+  assert.deepEqual((await atTheCore(pageUrl)).map((i) => [i.kind, i.id]).sort(), [['link', thePage.id], ['text', theText.id]].sort(), 'one text, the one that was taken the first time');
+  assert.equal(theText.body, words);
+  assert.deepEqual(await wouldNotify(), []);
+  assert.equal(await mark(), '');
+  assert.deepEqual(await card(), NO_LINES);
   await page.close();
 });
 
