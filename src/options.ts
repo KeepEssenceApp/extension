@@ -246,6 +246,20 @@ function notSaved(lines: NotSaved[]): void {
   if (held >= 0) list.querySelectorAll('button')[Math.min(held, lines.length - 1)]?.focus();
 }
 
+/** extension#73. The lines are shown as they are to be kept now (lib/notsaved.ts, `keptAt`): a line that has been
+    there seven days is not shown, and no address is shown or linked with a `user:password@` part. When what is
+    stored is not that, the worker is asked to make it so (it is the only one that writes the lines); the page
+    then follows what is stored, as everywhere else.
+    extension#80: this is the one place that does it. It is handed the stored lines when the page is opened and
+    whenever the page follows a change of the connection, the queue or the address (`init`); when the lines
+    changed and none of those did; and when the page is shown again. The last two look at the lines and at nothing
+    else (the two listeners at the end of this file). */
+function look(kept: NotSaved[]): void {
+  const lines = keptAt(kept, Date.now());
+  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});
+  notSaved(lines);
+}
+
 /** extension#71. Whether what a line shows is cut: its text, laid out on its one line, is wider than the room the
     line has for it (options.css gives it the room the button leaves and ends it with "…" there). Both widths are
     the browser's own, as it laid the line out, in fractions of a pixel: nothing is counted and no width is written
@@ -318,14 +332,7 @@ async function init(): Promise<void> {
   const stored = await read('credential', 'device', 'deviceName', 'queue', 'notSaved');
   const address = $<HTMLInputElement>('server');
   if (document.activeElement !== address) address.value = server;
-  /* extension#73. The lines are shown as they are to be kept now (lib/notsaved.ts, `keptAt`): a line that has been
-     there seven days is not shown, and no address is shown or linked with a `user:password@` part. When what is
-     stored is not that, the worker is asked to make it so (it is the only one that writes the lines); the page
-     then follows what is stored, as everywhere else. */
-  const kept = stored.notSaved ?? [];
-  const lines = keptAt(kept, Date.now());
-  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});
-  notSaved(lines); // whatever the connection is: connected or not, the address allowed or not
+  look(stored.notSaved ?? []); // whatever the connection is: connected or not, the address allowed or not
   const waiting = stored.queue?.length ?? 0;
   /* extension#39. Not connected, and something waits: a press before connecting put it in the queue and opened this
      page. It is said at the top of the card, under its title, in the size of the body, so that it is what a person
@@ -393,17 +400,34 @@ async function init(): Promise<void> {
   if ($('connection').dataset.view !== 'connect' || !current) await startConnecting();
 }
 
-/* the stored state is the truth: connected, revoked, queued — the page follows it */
+/* the stored state is the truth: connected, revoked, queued — the page follows it.
+   extension#80: by what changed. The connection, the queue or the address: the page does all that it does when it
+   is opened (`init`), as before. The lines of the saves that were not saved, and none of those: the lines are drawn
+   from what they are now, and nothing else on the page is touched (`look`). Before, such a change was followed
+   with `init` as well, and `init` starts connecting again when no code is waited for. The worker writes the lines
+   when it takes one out, which the page shown again asks for by itself when a line has had its seven days: so a
+   person who came back found a new code where "Refused" had been said, with one more code asked of the core and
+   nothing pressed. Pressing "Got it" on a line did the same, and does not any more. Which of the two a change is,
+   is read from the names that changed and from nothing else: the page does not note what it asked the worker for. */
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes || 'notSaved' in changes)) void init();
+  if (area !== 'local') return;
+  if ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes) void init();
+  else if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);
 });
 
-/* extension#73. When this page is shown again (its tab, or its window, was not in front), it looks as it does when
-   it is opened: a line that has been there seven days in the meantime is not shown any more, and the worker is asked
-   to take it out of what is stored (`init`). There is no timer: a page that is in front without a break is looked
-   at again when something stored changes. */
+/* extension#73. When this page is shown again (its tab, or its window, was not in front), it looks at the lines
+   again: a line that has been there seven days in the meantime is not shown any more, and the worker is asked to
+   take it out of what is stored (`look`). There is no timer: a page that is in front without a break is looked at
+   again when something stored changes.
+   extension#80: the lines, and nothing else. Before, the page did here all that it does when it is opened (`init`).
+   That also starts connecting again when no code is waited for, and puts the stored address back into its field:
+   a person who came back to the page found a new code where "Refused" had been said (or that the code expired, or
+   that none was got), with one more code asked of the core and nothing pressed, and an address typed and not yet
+   saved was gone. Now the lines are read from what is stored, they alone, nothing is written, and nothing else on
+   the page is touched. Becoming hidden does nothing. When a line is to go, the worker takes it out; that is a
+   change of the lines, which the page follows with the lines alone as well (the listener above). */
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') void init();
+  if (document.visibilityState === 'visible') void read('notSaved').then((stored) => look(stored.notSaved ?? []));
 });
 
 void (async () => {

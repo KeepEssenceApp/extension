@@ -147,7 +147,9 @@ test('the options page: the lines stand in a card of their own above the connect
   /* the page asks the worker to take a line away, and follows what is stored */
   assert.ok(options.includes("chrome.runtime.sendMessage({ type: 'ke-seen', key: line.key })"));
   assert.ok(!/write\(\{[^}]*notSaved/.test(options), 'the page never writes the lines itself');
-  assert.ok(options.includes("|| 'notSaved' in changes)) void init();"), 'the page follows the stored lines');
+  /* extension#80: when the lines alone changed, the page follows them with the lines alone (`look`). Before, with all
+     that it does when it is opened: the names were one condition, `|| 'notSaved' in changes)) void init();` */
+  assert.ok(options.includes("\n  if ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes) void init();\n  else if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);\n"), 'the page follows the stored lines: when they alone changed, with the lines alone (extension#80)');
   assert.ok(options.includes("const stored = await read('credential', 'device', 'deviceName', 'queue', 'notSaved');"));
   /* no words of the page's own about a line and no label; a button is described by its own line's text, and the
      list is named by its head. extension#71: there is now one thing to hover, the browser's own tooltip of a line
@@ -164,7 +166,9 @@ test('the lines outlive a disconnect and a new connection, as the queue does, an
   const background = read('background.ts');
   /* the one place that drops them: where the queue is dropped */
   assert.ok(options.includes("await remove('credential', 'device', 'meta', 'queue', 'notSaved');"), 'with the queue, when the address is changed');
-  assert.equal(options.split("'notSaved'").length - 1, 3, 'read, dropped with the queue, followed: named nowhere else in the page');
+  /* extension#80: four places, before it three. The page shown again reads the lines by themselves (before, it read
+     them with all the rest, in the one read of `init`). */
+  assert.equal(options.split("'notSaved'").length - 1, 4, 'read when the page is opened (with the rest), read by itself when the page is shown again (extension#80), dropped with the queue, followed: named nowhere else in the page');
   /* every place that ends a connection leaves them, as it leaves the queue */
   const ends = [...options.matchAll(/remove\(([^)]*)\)/g), ...background.matchAll(/remove\(([^)]*)\)/g)].map((m) => m[1] ?? '');
   assert.deepEqual(ends.filter((keys) => keys.includes('credential')).sort(), ["'credential', 'device'", "'credential', 'device'", "'credential', 'device'", "'credential', 'device'", "'credential', 'device', 'meta', 'queue', 'notSaved'"]);
@@ -525,7 +529,11 @@ test('a line that was kept with a `user:password@` part (a line from before the 
   assert.equal(keptAt(odd, NOW), odd);
 });
 
-test('a kept line whose time cannot be counted from (it is not a number, or it is later than now) is counted from the moment it is read and has that moment as its time: it is not taken away at once and not kept without an end; the other lines keep their own time (extension#73, its comment 8094122555)', () => {
+/* extension#81: this case held a time later than now too (two rows of its table: later by a millisecond, later by
+   a year), counted from the read as a time that is not a number is. Such a time is no longer rewritten unless it
+   is later by more than seven days; the two rows are in the cases of extension#81 at the end of this file, the
+   first with its new expectation. What is held here for a time that is not a number is what it was. */
+test('a kept line whose time cannot be counted from (it is not a number) is counted from the moment it is read and has that moment as its time: it is not taken away at once and not kept without an end; the other lines keep their own time (extension#73, its comment 8094122555; a time later than now: extension#81, below)', () => {
   const good = line('good', { at: NOW - 3 * DAY });
   const cases: [what: string, at: unknown][] = [
     ['not a number: nothing', undefined],
@@ -534,8 +542,6 @@ test('a kept line whose time cannot be counted from (it is not a number, or it i
     ['not a number: a date written out', '2026-12-01T00:00:00Z'],
     ['not a number: digits in a string', String(NOW - DAY)],
     ['not a number: Infinity', Number.POSITIVE_INFINITY],
-    ['later than now: by a millisecond', NOW + 1],
-    ['later than now: by a year', NOW + 365 * DAY],
   ];
   for (const [what, at] of cases) {
     const odd = { key: 'odd', title: 'A made-up page', url: 'https://example.com/reset?a=b', at } as NotSaved;
@@ -558,7 +564,8 @@ test('a kept line whose time cannot be counted from (it is not a number, or it i
   const fine = [line('now', { at: NOW })];
   assert.equal(keptAt(fine, NOW), fine);
   assert.deepEqual(keptAt([line('first', { at: 0 }), line('before', { at: -1 })], NOW), [], 'a time long ago is a time: such a line has been there seven days');
-  assert.ok(read('lib/notsaved.ts').includes('      const at = Number.isFinite(line.at) && line.at <= now ? line.at : now;\n'));
+  /* extension#81: was `line.at <= now`, so every time later than now was counted from the read */
+  assert.ok(read('lib/notsaved.ts').includes('      const at = Number.isFinite(line.at) && line.at - now <= NOT_SAVED_MS ? line.at : now;\n'));
 });
 
 test('a line without a title shows its address up to the "?": the scheme, the host and the path, without the query string and without what follows "#", and nothing in their place; its link goes to the whole address that is kept; a line with a title is as it was (extension#73)', () => {
@@ -629,16 +636,199 @@ test('the worker: whenever it reads the lines it reads them as they are to be ke
 
 test('the options page: it shows the lines as they are to be kept now, asks the worker to take out what is not to be kept (it never writes the lines itself), and looks again, the same way, when it is shown again (extension#73)', () => {
   const options = read('options.ts');
-  assert.ok(options.includes("  const kept = stored.notSaved ?? [];\n  const lines = keptAt(kept, Date.now());\n  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});\n  notSaved(lines);"), 'read through the library with the page\'s clock; the worker is asked only when what is stored is not that');
+  /* extension#80: the same three steps, now a function of their own (`look`), which `init` hands the stored lines
+     (before, they stood in `init` itself, after `const kept = stored.notSaved ?? [];`) */
+  assert.ok(options.includes("\nfunction look(kept: NotSaved[]): void {\n  const lines = keptAt(kept, Date.now());\n  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});\n  notSaved(lines);\n}\n"), 'read through the library with the page\'s clock; the worker is asked only when what is stored is not that');
   assert.equal(options.split('keptAt(').length - 1, 1, 'in one place');
   assert.equal(options.split('notSaved(').length - 1, 2, 'the lines are written in one function, called from that one place');
   assert.equal(options.split("'ke-tidy'").length - 1, 1);
   assert.ok(!/write\(\{[^}]*notSaved/.test(options), 'the page never writes the lines itself');
-  /* shown again: what is done when the page is opened, by the same function; no second copy of the rule */
-  assert.ok(options.includes("\ndocument.addEventListener('visibilitychange', () => {\n  if (document.visibilityState === 'visible') void init();\n});\n"));
+  /* shown again: the lines are looked at by the same function; no second copy of the rule. extension#80: that
+     function and nothing else (before, the whole of `init`: `if (document.visibilityState === 'visible') void init();`) */
+  assert.ok(options.includes("\ndocument.addEventListener('visibilitychange', () => {\n  if (document.visibilityState === 'visible') void read('notSaved').then((stored) => look(stored.notSaved ?? []));\n});\n"));
   assert.equal(options.split('visibilitychange').length - 1, 2, 'one listener for it, beside the one that was there (it asks the core at once about a short code, and does nothing to the lines)');
   assert.ok(options.includes("document.addEventListener('visibilitychange', () => !document.hidden && nudge?.());\n"), 'which is as it was');
   assert.ok(!/setInterval|alarms|NOT_SAVED_MS/.test(options), 'no timer, and the page does not count the days itself');
   /* what a line shows is still asked of the library, in the one place it was */
   assert.equal(options.split('lineShows(').length - 1, 2, 'for the small line and for the list, as before');
+});
+
+/* ---------------------------------------------------------------- extension#80 */
+
+/* extension#80 (from the look at extension PR #78 after it was merged, its comment 8098785085). The options page
+   shown again looks at the lines of the saves that were not saved, and at nothing else. Since extension#73 it did
+   all that it does when it is opened (`init`), which also starts connecting again when no code is waited for and
+   puts the stored address back into its field. Here: the places in the script that hold it. What a person sees
+   (the sentence "Refused…" and its button stay, no further code is asked of the core, an address typed and not
+   saved stays, only the lines are read from what is stored) is in tests/e2e/options-shown-again.test.mjs. */
+test('the options page shown again looks at the lines and at nothing else: its listener does not call `init`, it reads the stored lines by themselves and hands them to the one function `init` hands them to as well; the library is asked what is to be kept in that one function; becoming hidden does nothing (extension#80)', () => {
+  const options = read('options.ts');
+  /* the listener, whole: from its first line to the line that closes it */
+  const listener = /\ndocument\.addEventListener\('visibilitychange', \(\) => \{\n[\s\S]*?\n\}\);\n/.exec(options)?.[0] ?? '';
+  assert.equal(listener, "\ndocument.addEventListener('visibilitychange', () => {\n  if (document.visibilityState === 'visible') void read('notSaved').then((stored) => look(stored.notSaved ?? []));\n});\n");
+  assert.ok(!/\binit\b/.test(listener), 'it does not do what the page does when it is opened');
+  /* nothing of the side that connects, nothing of the address, nothing sent to the core or to the worker, nothing
+     written: the names of all that are not in it */
+  assert.ok(!/startConnecting|serverAddress|mayReach|codeState|\bview\(|\bcurrent\b|\battempt\b|\bapi\.|\$\(|\bwrite\(|\bremove\(|sendMessage|\bshow\(/.test(listener), listener);
+  /* one thing is read from what is stored, and it is the lines */
+  assert.deepEqual([...listener.matchAll(/\bread\(([^)]*)\)/g)].map((m) => m[1]), ["'notSaved'"], 'the lines by themselves');
+  /* only when the page becomes visible: the one condition, and nothing after it or beside it */
+  assert.equal(listener.split('\n').filter((l) => l.trim()).length, 3, 'the listener is one condition and what it does');
+  assert.equal(listener.split("document.visibilityState === 'visible'").length - 1, 1);
+  assert.ok(!/hidden|else|\|\||!==/.test(listener), 'nothing is done when the page becomes hidden');
+
+  /* the one function: declared once, and called by `init`, by this listener, and by the listener for what is stored
+     when the lines alone changed (the next case) */
+  assert.equal(options.split('function look(').length - 1, 1, 'declared once');
+  assert.equal(options.split('look(').length - 1, 4, 'declared, called by `init`, and called by the two listeners: for the page shown again, and for a change of the lines alone (the next case)');
+  const init = options.slice(options.indexOf('async function init(): Promise<void> {'), options.indexOf('/* the stored state is the truth'));
+  assert.ok(init.length > 500 && init.includes('\n  look(stored.notSaved ?? []); // whatever the connection is: connected or not, the address allowed or not\n'), '`init` hands it the lines it read with the rest');
+  assert.equal(init.split('look(').length - 1, 1);
+  /* it is where the library is asked, where the worker is asked, and where the lines are drawn from: none of the
+     three is anywhere else in the script, so there is one copy of the rule */
+  const look = /\nfunction look\(kept: NotSaved\[\]\): void \{\n[\s\S]*?\n\}\n/.exec(options)?.[0] ?? '';
+  assert.equal(look, "\nfunction look(kept: NotSaved[]): void {\n  const lines = keptAt(kept, Date.now());\n  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});\n  notSaved(lines);\n}\n");
+  assert.equal(options.split('keptAt(').length - 1, 1, 'the library is asked in one place');
+  assert.equal(look.split('keptAt(').length - 1, 1, 'and that place is this function');
+  assert.equal(options.split("'ke-tidy'").length - 1, 1);
+  assert.equal(look.split("'ke-tidy'").length - 1, 1, 'the worker is asked there, and only there');
+  assert.equal(options.split('notSaved(').length - 1, 2, 'the lines are drawn by one function, declared once and called once');
+  assert.equal(look.split('notSaved(').length - 1, 1, 'and it is called there');
+  assert.ok(!/\bread\(|\bwrite\(|\bremove\(|storage/.test(look), 'the function is handed the lines: it reads nothing from what is stored and writes nothing');
+
+  /* `init` is still what the page does when it is opened and when the connection, the queue or the address changes
+     in what is stored; it is called by name in these places and no other: the leave for the address was given, the
+     address was saved (twice: the same one, a new one), one of those changed in what is stored, the page is opened */
+  assert.deepEqual([...options.matchAll(/^.*\binit\(\);.*$/gm)].map((m) => m[0].trim().replace(/^.*\b(void|return|await) init\(\);.*$/, '$1 init();')), ['void init();', 'return init();', 'return init();', 'void init();', 'await init();']);
+  assert.equal(options.split('visibilitychange').length - 1, 2, 'one listener for it, beside the one that asks about a short code at once, which is as it was');
+  assert.ok(options.includes("document.addEventListener('visibilitychange', () => !document.hidden && nudge?.());\n"));
+  assert.ok(!/setInterval|alarms/.test(options), 'no timer');
+});
+
+/* extension#80, what the ticket added (its comment 8099649216). The page follows what is stored by what changed.
+   The lines alone: they are drawn again, and nothing else is done. Before, every change was followed with `init`,
+   which starts connecting again when no code is waited for; the page shown again asks the worker by itself to
+   take out a line that has had its seven days, the worker writes the lines, and so a new code stood where
+   "Refused" had been said. What a person sees is in tests/e2e/options-shown-again.test.mjs (cases 6 to 8). */
+test('a change of the lines alone is followed with the lines alone: the listener for what is stored calls `init` when the connection, the queue or the address changed, and otherwise hands the lines as they are now to the one function; which it is, is read from the names that changed (extension#80)', () => {
+  const options = read('options.ts');
+  /* the listener, whole: from its first line to the line that closes it */
+  const listener = /\nchrome\.storage\.onChanged\.addListener\(\(changes, area\) => \{\n[\s\S]*?\n\}\);\n/.exec(options)?.[0] ?? '';
+  assert.equal(listener, "\nchrome.storage.onChanged.addListener((changes, area) => {\n  if (area !== 'local') return;\n  if ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes) void init();\n  else if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);\n});\n");
+  assert.equal(options.split('storage.onChanged').length - 1, 1, 'the one listener for what is stored');
+  const [, , whole = '', alone = ''] = listener.split('\n').filter((l) => l.trim());
+  /* all that the page does when it is opened: for these four names, and the lines are not among them */
+  assert.deepEqual([...whole.matchAll(/'(\w+)' in changes/g)].map((m) => m[1]), ['credential', 'device', 'queue', 'server']);
+  assert.ok(whole.endsWith(') void init();') && !whole.includes('notSaved'), whole);
+  /* the lines: only when none of those changed. They are handed on as the change gives them: nothing is read from
+     what is stored, nothing is written, nothing is sent, and `init` is not called */
+  assert.ok(alone.startsWith("  else if ('notSaved' in changes) look("), alone);
+  assert.ok(!/\binit\b|\bread\(|\bwrite\(|\bremove\(|sendMessage|startConnecting|serverAddress|\bcurrent\b|\battempt\b|\$\(/.test(alone), alone);
+  assert.deepEqual([...listener.matchAll(/'(\w+)' in changes/g)].map((m) => m[1]), ['credential', 'device', 'queue', 'server', 'notSaved'], 'each name is asked about once');
+  /* a change that took the lines away (they go with the queue when the address is changed) has no new value: no lines */
+  assert.ok(alone.includes('changes.notSaved.newValue as NotSaved[] | undefined) ?? []'), 'no lines when what is stored has none any more');
+  /* which of the two a change is, is read from the names that changed and from nothing else. The listener, whole, is
+     the text above: it asks nothing but the names. And where the worker is asked to take lines out (`look`, whole in
+     the case above: three lines) nothing is noted, so there is nothing a listener could ask about who wrote. */
+  assert.equal(options.split("'ke-tidy'").length - 1, 1);
+  assert.equal(options.split("'ke-seen'").length - 1, 1, 'the two things the page asks of the worker about the lines: each in its one place, as before');
+});
+
+/* ---------------------------------------------------------------- extension#81 */
+
+/* extension#81, its third part (which cases: its comment 8099045909). A line whose time is later than now is not
+   rewritten and is there, as a line that was left just now is; only a time later than now by more than seven days
+   is rewritten to now. So a clock that was slow at one read takes no line away early when it is right again.
+   Before (extension#73, its comment 8094122555) every time later than now was rewritten to the moment of the read.
+   Here: the library at its edges. With a clock the case gives the worker and the page:
+   tests/e2e/address-part.test.mjs. */
+const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+
+test('a line whose time is later than now is left as it is and is there: later by a millisecond, by days, by exactly seven days; the list is the same list, so nothing is written. Later by more than seven days (a millisecond more is more): counted from the read, as a time that is not a number is (extension#81)', () => {
+  const good = line('good', { at: NOW - 3 * DAY });
+  const left: [what: string, at: number][] = [
+    ['later by a millisecond', NOW + 1],
+    ['later by an hour', NOW + HOUR],
+    ['later by two days', NOW + 2 * DAY],
+    ['later by a millisecond less than seven days', NOW + NOT_SAVED_MS - 1],
+    ['later by exactly seven days: that is not more than seven days', NOW + NOT_SAVED_MS],
+  ];
+  for (const [what, at] of left) {
+    const later = line('later', { at });
+    const lines = [later, good];
+    const before = JSON.stringify(lines);
+    const got = keptAt(lines, NOW);
+    assert.equal(got, lines, `${what}: the same list, so the caller writes nothing`);
+    assert.ok(got[0] === later && got[0].at === at, `${what}: the record it was, with the time it had`);
+    assert.equal(JSON.stringify(lines), before, what);
+    /* it has its own time, and its own seven days from it: there a millisecond short of them, gone at them */
+    assert.deepEqual(keptAt(lines, at + NOT_SAVED_MS - 1).map((l) => l.key), ['later'], `${what}: still there a millisecond short of seven days after its own time`);
+    assert.deepEqual(keptAt(lines, at + NOT_SAVED_MS), [], `${what}: gone seven days after its own time`);
+    /* read at its own time, and at any time between: the record it was */
+    assert.equal(keptAt(lines, at)[0], later, what);
+    assert.equal(keptAt(lines, NOW + 1)[0], later, what);
+  }
+  /* so a time that is wrong by less than seven days keeps its line up to seven days longer than a line may stay:
+     accepted on extension#81 (comment 8099045909). At the edge: a millisecond short of fourteen days from now it
+     is there, at fourteen days it is gone */
+  const edge = [line('edge', { at: NOW + NOT_SAVED_MS })];
+  assert.equal(keptAt(edge, NOW + 2 * NOT_SAVED_MS - 1), edge);
+  assert.deepEqual(keptAt(edge, NOW + 2 * NOT_SAVED_MS), []);
+
+  const rewritten: [what: string, at: number][] = [
+    ['later by seven days and a millisecond', NOW + NOT_SAVED_MS + 1],
+    ['later by eight days', NOW + 8 * DAY],
+    ['later by a year', NOW + 365 * DAY],
+  ];
+  for (const [what, at] of rewritten) {
+    const odd: NotSaved = { key: 'odd', title: 'A made-up page', url: 'https://example.com/reset?a=b', at };
+    const got = keptAt([odd, good], NOW);
+    /* not taken away at once: it is there, with the moment of the read as its time, and otherwise as it was */
+    assert.deepEqual(got[0], { key: 'odd', title: 'A made-up page', url: 'https://example.com/reset?a=b', at: NOW }, what);
+    assert.equal(got[1], good, `${what}: the other line keeps its own time`);
+    assert.equal(got.length, 2);
+    /* counted from the read, once: seven days from it */
+    assert.equal(keptAt(got, NOW + DAY), got, `${what}: counted from the read, once`);
+    assert.deepEqual(keptAt(got, NOW + NOT_SAVED_MS - 1).map((l) => l.key), ['odd'], `${what}: still there just short of seven days after the read`);
+    assert.deepEqual(keptAt(got, NOW + NOT_SAVED_MS), [], `${what}: gone at the full seven days after the read`);
+  }
+  /* the edge is said by the one number that says seven days, in the one place that reads the lines */
+  const lib = read('lib/notsaved.ts');
+  assert.ok(lib.includes('      const at = Number.isFinite(line.at) && line.at - now <= NOT_SAVED_MS ? line.at : now;\n'));
+  assert.ok(lib.includes('    .filter((line) => now - line.at < NOT_SAVED_MS);\n'), 'the seven days of a line, by its own time, are what they were');
+  assert.ok(!/new URL|Date\.now|new Date/.test(lib), 'the library still has no clock of its own');
+});
+
+test('the clock of the computer is slow at one read and right at the next. Slow by two days, and slow by a millisecond less than seven days: both lines are still there, with the times they had, and the slow read had nothing to write. Slow by eight days: both lines are gone when the clock is right again, which is the accepted cost (extension#81, its comment 8099045909)', () => {
+  /* two lines, left an hour and a minute before the true time, which is NOW */
+  const lines = [line('an-hour-ago', { at: NOW - HOUR }), line('a-minute-ago', { at: NOW - MINUTE })];
+  const before = JSON.stringify(lines);
+  for (const [what, slowBy] of [['slow by two days', 2 * DAY], ['slow by a millisecond less than seven days', NOT_SAVED_MS - 1]] as const) {
+    const atTheSlowRead = keptAt(lines, NOW - slowBy);
+    assert.equal(atTheSlowRead, lines, `${what}: the same list at the slow read, so nothing is written`);
+    const whenRight = keptAt(atTheSlowRead, NOW);
+    assert.equal(whenRight, lines, `${what}: and the same list when the clock is right again`);
+    assert.deepEqual(whenRight.map((l) => [l.key, l.at]), [['an-hour-ago', NOW - HOUR], ['a-minute-ago', NOW - MINUTE]], `${what}: both still there, with their own times`);
+    /* each still goes seven days after it was left, by the right clock: not sooner, not later */
+    assert.deepEqual(keptAt(whenRight, NOW - HOUR + NOT_SAVED_MS - 1).map((l) => l.key), ['an-hour-ago', 'a-minute-ago'], what);
+    assert.deepEqual(keptAt(whenRight, NOW - HOUR + NOT_SAVED_MS).map((l) => l.key), ['a-minute-ago'], what);
+    assert.deepEqual(keptAt(whenRight, NOW - MINUTE + NOT_SAVED_MS), [], what);
+  }
+  /* the edge, with a line left at the very moment of the read: a clock slow by exactly seven days leaves it as it
+     is; slow by a millisecond more, it is counted from the slow read, and is gone when the clock is right again */
+  const justNow = [line('just-now', { at: NOW })];
+  assert.equal(keptAt(justNow, NOW - NOT_SAVED_MS), justNow, 'slow by exactly seven days: left as it is');
+  assert.deepEqual(keptAt(justNow, NOW - NOT_SAVED_MS - 1).map((l) => [l.key, l.at]), [['just-now', NOW - NOT_SAVED_MS - 1]], 'slow by seven days and a millisecond: counted from the slow read');
+  assert.deepEqual(keptAt(keptAt(justNow, NOW - NOT_SAVED_MS - 1), NOW), [], 'and gone when the clock is right again');
+
+  /* slow by eight days: the accepted cost, pinned. Both lines are later than the slow now by more than seven days,
+     so both are counted from the slow read; with the clock right again both have had their seven days */
+  const slow = NOW - 8 * DAY;
+  const atTheSlowRead = keptAt(lines, slow);
+  assert.deepEqual(atTheSlowRead, [{ ...lines[0], at: slow }, { ...lines[1], at: slow }], 'slow by eight days: both have the slow now as their time, and are otherwise what they were');
+  assert.deepEqual(atTheSlowRead.map((l) => Object.keys(l).join()), ['key,title,url,at', 'key,title,url,at']);
+  assert.equal(keptAt(atTheSlowRead, slow + NOT_SAVED_MS - 1), atTheSlowRead, 'while the clock stays slow they stay');
+  assert.deepEqual(keptAt(atTheSlowRead, NOW), [], 'slow by eight days: both lines are gone when the clock is right again');
+  assert.equal(JSON.stringify(lines), before, 'the list handed in is not changed');
 });

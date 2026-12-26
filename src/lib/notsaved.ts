@@ -8,6 +8,9 @@
 
    extension#73: a line stays seven days at the most and then goes by itself, without a word; and of an address
    the `user:password@` part is not kept (`keptAt`, `bare`).
+   extension#81: that part is not queued and not sent either (lib/address.ts, with the same `bare`); and a line
+   whose time is later than now is left as it is, so a clock that was slow for a while takes no line away early
+   (`keptAt`).
 
    Pure: the caller keeps the list in chrome.storage.local, and says what time it is. */
 import type { Ended } from './queue.ts';
@@ -29,8 +32,13 @@ const web = (url: string | undefined): url is string => typeof url === 'string' 
     after the scheme and the last "@" before the first "/", "?" or "#" (or "\", which a browser reads as "/"
     there), and that "@". Every other character stays as it came, the query string and what follows "#" among
     them, so the address still opens exactly the page it opened. An address that has no such part comes back as it
-    is. */
-const bare = (url: string): string => url.replace(/^(https?:\/\/[/\\]*)[^/?#\\]*@/i, '$1');
+    is.
+    extension#81: before the part is looked for, the tabs, line feeds and carriage returns in the address are
+    taken out, as a browser does when it reads an address. So what comes back is the address without those
+    characters and without the part; an address that has none of them and no such part comes back byte for byte.
+    This is the one function that takes the part out. It is used here, for the lines, and in lib/address.ts, for
+    what is queued and sent. */
+export const bare = (url: string): string => url.replace(/[\t\n\r]/g, '').replace(/^(https?:\/\/[/\\]*)[^/?#\\]*@/i, '$1');
 
 /** Which endings leave a line: this is the one place that decides it. Both do. Given up at the sixth 409 in a row
     (`gaveUp`), and refused by the core when it was sent again: either way it was not saved, it is said only outside
@@ -53,16 +61,22 @@ export function lineOf(ended: Ended, now: number): NotSaved | null {
 
 /** extension#73. The lines as they are to be kept at `now`: a line that has been there seven days is not among
     them (`NOT_SAVED_MS`), and an address that was kept with a `user:password@` part (a line from before this was
-    taken out) is without it. A line whose time cannot be counted from (it is not a number, or it is later than
-    `now`) is counted from `now`, and has `now` as its time from then on: it is neither kept without an end nor
-    taken away at once. Everything else of a line is as it was, and the lines are in the order they were in.
+    taken out) is without it. A line whose time cannot be counted from (it is not a number) is counted from
+    `now`, and has `now` as its time from then on: it is neither kept without an end nor taken away at once.
+    extension#81: a line whose time is later than `now` is left as it is and is there, as a line that was left
+    just now is: the clock of this computer may be slow for a while, and when it is right again the line has its
+    own time, and its own seven days, as before. Only a time that is later than `now` by more than seven days
+    (`NOT_SAVED_MS`; exactly seven days later is not more) is taken for one that cannot be counted from, and is
+    `now` from then on. Before, every time later than `now` was: a clock that was slow at one read made the
+    lines older than they were, and they went early when it was right again.
+    Everything else of a line is as it was, and the lines are in the order they were in.
     The same list comes back when nothing of it had to change, so that the caller can tell and writes nothing.
     Whoever reads the lines reads them through this: the worker, which then writes what it got (background.ts,
     `withLines`), and the options page, which shows it (options.ts, `init`). */
 export function keptAt(lines: NotSaved[], now: number): NotSaved[] {
   const kept = lines
     .map((line) => {
-      const at = Number.isFinite(line.at) && line.at <= now ? line.at : now;
+      const at = Number.isFinite(line.at) && line.at - now <= NOT_SAVED_MS ? line.at : now;
       const url = web(line.url) ? bare(line.url) : line.url;
       return at === line.at && url === line.url ? line : { ...line, at, ...(url === line.url ? {} : { url }) };
     })
