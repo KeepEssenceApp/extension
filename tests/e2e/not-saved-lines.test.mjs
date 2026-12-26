@@ -49,6 +49,11 @@ const QUEUED_BY_ITSELF = { zh: '有 $1 条排着队，会自动存入。', en: '
     that was given up left after it too */
 const MARK_MS = 5000;
 let backend, site, context, id, options, lang, profile;
+/** every other core a case started, until it is stopped: the file's own tidy-up stops what a case left behind */
+const others = new Set();
+/** one step of tidying up, by itself: a step that fails, or is not done after eight seconds, does not keep the next
+    from being done (the timer that counts them does not keep the process alive) */
+const quietly = (step) => Promise.race([Promise.resolve().then(step), new Promise((ok) => setTimeout(ok, 8000).unref())]).catch(() => {});
 
 /* ---------------------------------------------------------------- the browser and the core */
 
@@ -202,12 +207,16 @@ before(async () => {
   console.log(`# backend: ${backend.name}; browser ${context.browser()?.version() ?? ''}; language ${lang}`);
 }, T);
 
+/* Everything this file started is ended here, each thing by itself and whatever the cases did: the browser, a second
+   core a case may have left, the site, the core, the profile. A core or a browser that is left behind keeps this
+   file's process from ending, and then a red case does not end the run. */
 after(async () => {
   if (backend?.fake) backend.fake.state.stillWorking = false;
-  await context?.close().catch(() => {});
-  await site?.close();
-  await backend?.close();
-  if (profile) rmSync(profile, { recursive: true, force: true });
+  await quietly(() => context?.close());
+  for (const other of others) await quietly(() => other.stop());
+  await quietly(() => site?.close());
+  await quietly(() => backend?.close());
+  await quietly(() => profile && rmSync(profile, { recursive: true, force: true }));
 });
 
 /* ---------------------------------------------------------------- 1 */
@@ -447,6 +456,7 @@ test('changing the KeepEssence address drops the lines together with the queue, 
   await fromTheStart();
   /* another KeepEssence on this machine; the test build may reach 127.0.0.1 on any port, so the browser does not ask */
   const other = createFakeCore();
+  others.add(other);
   const otherUrl = await other.start(0);
   try {
     await givenUp(madeUp('at-the-old-address', { kind: 'link', url: 'https://made-up.invalid/31/at-the-old-address', title: '编造的旧地址上的一页', entry: 'toolbar' }));
@@ -469,12 +479,18 @@ test('changing the KeepEssence address drops the lines together with the queue, 
     assert.deepEqual(after, { queue: 0, lines: 0, mark: '', error: true });
     assert.equal((await backend.items()).filter((i) => (i.url ?? '').includes('at-the-old-address')).length, 0);
   } finally {
-    /* back to the address the test build knows, for the cases after this one */
-    await options.locator('#server').fill(backend.url);
-    await options.locator('#server-save').click();
-    await until('the address to be the first again', async () => (await stored('server')) === backend.url, 30000).catch(() => {});
-    await options.locator('#advanced').evaluate((el) => (el.open = false));
-    await other.stop().catch(() => {});
+    /* back to the address the test build knows, for the cases after this one. The other core is stopped whatever
+       happened before: a listening core that is left behind keeps this file's process from ending. */
+    try {
+      await options.locator('#advanced').evaluate((el) => (el.open = true));
+      await options.locator('#server').fill(backend.url, { timeout: 5000 });
+      await options.locator('#server-save').click({ timeout: 5000 });
+      await until('the address to be the first again', async () => (await stored('server')) === backend.url, 30000).catch(() => {});
+      await options.locator('#advanced').evaluate((el) => (el.open = false));
+    } finally {
+      await quietly(() => other.stop());
+      others.delete(other);
+    }
   }
 });
 
