@@ -164,7 +164,9 @@ test('the lines outlive a disconnect and a new connection, as the queue does, an
   const background = read('background.ts');
   /* the one place that drops them: where the queue is dropped */
   assert.ok(options.includes("await remove('credential', 'device', 'meta', 'queue', 'notSaved');"), 'with the queue, when the address is changed');
-  assert.equal(options.split("'notSaved'").length - 1, 3, 'read, dropped with the queue, followed: named nowhere else in the page');
+  /* extension#80: four places, before it three. The page shown again reads the lines by themselves (before, it read
+     them with all the rest, in the one read of `init`). */
+  assert.equal(options.split("'notSaved'").length - 1, 4, 'read when the page is opened (with the rest), read by itself when the page is shown again (extension#80), dropped with the queue, followed: named nowhere else in the page');
   /* every place that ends a connection leaves them, as it leaves the queue */
   const ends = [...options.matchAll(/remove\(([^)]*)\)/g), ...background.matchAll(/remove\(([^)]*)\)/g)].map((m) => m[1] ?? '');
   assert.deepEqual(ends.filter((keys) => keys.includes('credential')).sort(), ["'credential', 'device'", "'credential', 'device'", "'credential', 'device'", "'credential', 'device'", "'credential', 'device', 'meta', 'queue', 'notSaved'"]);
@@ -629,16 +631,71 @@ test('the worker: whenever it reads the lines it reads them as they are to be ke
 
 test('the options page: it shows the lines as they are to be kept now, asks the worker to take out what is not to be kept (it never writes the lines itself), and looks again, the same way, when it is shown again (extension#73)', () => {
   const options = read('options.ts');
-  assert.ok(options.includes("  const kept = stored.notSaved ?? [];\n  const lines = keptAt(kept, Date.now());\n  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});\n  notSaved(lines);"), 'read through the library with the page\'s clock; the worker is asked only when what is stored is not that');
+  /* extension#80: the same three steps, now a function of their own (`look`), which `init` hands the stored lines
+     (before, they stood in `init` itself, after `const kept = stored.notSaved ?? [];`) */
+  assert.ok(options.includes("\nfunction look(kept: NotSaved[]): void {\n  const lines = keptAt(kept, Date.now());\n  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});\n  notSaved(lines);\n}\n"), 'read through the library with the page\'s clock; the worker is asked only when what is stored is not that');
   assert.equal(options.split('keptAt(').length - 1, 1, 'in one place');
   assert.equal(options.split('notSaved(').length - 1, 2, 'the lines are written in one function, called from that one place');
   assert.equal(options.split("'ke-tidy'").length - 1, 1);
   assert.ok(!/write\(\{[^}]*notSaved/.test(options), 'the page never writes the lines itself');
-  /* shown again: what is done when the page is opened, by the same function; no second copy of the rule */
-  assert.ok(options.includes("\ndocument.addEventListener('visibilitychange', () => {\n  if (document.visibilityState === 'visible') void init();\n});\n"));
+  /* shown again: the lines are looked at by the same function; no second copy of the rule. extension#80: that
+     function and nothing else (before, the whole of `init`: `if (document.visibilityState === 'visible') void init();`) */
+  assert.ok(options.includes("\ndocument.addEventListener('visibilitychange', () => {\n  if (document.visibilityState === 'visible') void read('notSaved').then((stored) => look(stored.notSaved ?? []));\n});\n"));
   assert.equal(options.split('visibilitychange').length - 1, 2, 'one listener for it, beside the one that was there (it asks the core at once about a short code, and does nothing to the lines)');
   assert.ok(options.includes("document.addEventListener('visibilitychange', () => !document.hidden && nudge?.());\n"), 'which is as it was');
   assert.ok(!/setInterval|alarms|NOT_SAVED_MS/.test(options), 'no timer, and the page does not count the days itself');
   /* what a line shows is still asked of the library, in the one place it was */
   assert.equal(options.split('lineShows(').length - 1, 2, 'for the small line and for the list, as before');
+});
+
+/* ---------------------------------------------------------------- extension#80 */
+
+/* extension#80 (from the look at extension PR #78 after it was merged, its comment 8098785085). The options page
+   shown again looks at the lines of the saves that were not saved, and at nothing else. Since extension#73 it did
+   all that it does when it is opened (`init`), which also starts connecting again when no code is waited for and
+   puts the stored address back into its field. Here: the places in the script that hold it. What a person sees
+   (the sentence "Refused…" and its button stay, no further code is asked of the core, an address typed and not
+   saved stays, only the lines are read from what is stored) is in tests/e2e/options-shown-again.test.mjs. */
+test('the options page shown again looks at the lines and at nothing else: its listener does not call `init`, it reads the stored lines by themselves and hands them to the one function `init` hands them to as well; the library is asked what is to be kept in that one function; becoming hidden does nothing (extension#80)', () => {
+  const options = read('options.ts');
+  /* the listener, whole: from its first line to the line that closes it */
+  const listener = /\ndocument\.addEventListener\('visibilitychange', \(\) => \{\n[\s\S]*?\n\}\);\n/.exec(options)?.[0] ?? '';
+  assert.equal(listener, "\ndocument.addEventListener('visibilitychange', () => {\n  if (document.visibilityState === 'visible') void read('notSaved').then((stored) => look(stored.notSaved ?? []));\n});\n");
+  assert.ok(!/\binit\b/.test(listener), 'it does not do what the page does when it is opened');
+  /* nothing of the side that connects, nothing of the address, nothing sent to the core or to the worker, nothing
+     written: the names of all that are not in it */
+  assert.ok(!/startConnecting|serverAddress|mayReach|codeState|\bview\(|\bcurrent\b|\battempt\b|\bapi\.|\$\(|\bwrite\(|\bremove\(|sendMessage|\bshow\(/.test(listener), listener);
+  /* one thing is read from what is stored, and it is the lines */
+  assert.deepEqual([...listener.matchAll(/\bread\(([^)]*)\)/g)].map((m) => m[1]), ["'notSaved'"], 'the lines by themselves');
+  /* only when the page becomes visible: the one condition, and nothing after it or beside it */
+  assert.equal(listener.split('\n').filter((l) => l.trim()).length, 3, 'the listener is one condition and what it does');
+  assert.equal(listener.split("document.visibilityState === 'visible'").length - 1, 1);
+  assert.ok(!/hidden|else|\|\||!==/.test(listener), 'nothing is done when the page becomes hidden');
+
+  /* the one function: declared once, and called from two places, by `init` and by the listener */
+  assert.equal(options.split('function look(').length - 1, 1, 'declared once');
+  assert.equal(options.split('look(').length - 1, 3, 'declared, called by `init`, called by the listener');
+  const init = options.slice(options.indexOf('async function init(): Promise<void> {'), options.indexOf('/* the stored state is the truth'));
+  assert.ok(init.length > 500 && init.includes('\n  look(stored.notSaved ?? []); // whatever the connection is: connected or not, the address allowed or not\n'), '`init` hands it the lines it read with the rest');
+  assert.equal(init.split('look(').length - 1, 1);
+  /* it is where the library is asked, where the worker is asked, and where the lines are drawn from: none of the
+     three is anywhere else in the script, so there is one copy of the rule */
+  const look = /\nfunction look\(kept: NotSaved\[\]\): void \{\n[\s\S]*?\n\}\n/.exec(options)?.[0] ?? '';
+  assert.equal(look, "\nfunction look(kept: NotSaved[]): void {\n  const lines = keptAt(kept, Date.now());\n  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});\n  notSaved(lines);\n}\n");
+  assert.equal(options.split('keptAt(').length - 1, 1, 'the library is asked in one place');
+  assert.equal(look.split('keptAt(').length - 1, 1, 'and that place is this function');
+  assert.equal(options.split("'ke-tidy'").length - 1, 1);
+  assert.equal(look.split("'ke-tidy'").length - 1, 1, 'the worker is asked there, and only there');
+  assert.equal(options.split('notSaved(').length - 1, 2, 'the lines are drawn by one function, declared once and called once');
+  assert.equal(look.split('notSaved(').length - 1, 1, 'and it is called there');
+  assert.ok(!/\bread\(|\bwrite\(|\bremove\(|storage/.test(look), 'the function is handed the lines: it reads nothing from what is stored and writes nothing');
+
+  /* `init` is still what the page does when it is opened and when something stored changes; it is called by name in
+     these places and no other: the leave for the address was given, the address was saved (twice: the same one, a
+     new one), the page is opened, something stored changed */
+  assert.deepEqual([...options.matchAll(/^.*\binit\(\);.*$/gm)].map((m) => m[0].trim().replace(/^.*\b(void|return|await) init\(\);.*$/, '$1 init();')), ['void init();', 'return init();', 'return init();', 'void init();', 'await init();']);
+  assert.ok(options.includes("|| 'notSaved' in changes)) void init();"), 'the page follows what is stored as it did');
+  assert.equal(options.split('visibilitychange').length - 1, 2, 'one listener for it, beside the one that asks about a short code at once, which is as it was');
+  assert.ok(options.includes("document.addEventListener('visibilitychange', () => !document.hidden && nudge?.());\n"));
+  assert.ok(!/setInterval|alarms/.test(options), 'no timer');
 });
