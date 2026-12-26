@@ -58,6 +58,7 @@
   "opt_connected_hint": { "message": "在 KeepEssence 的「设置 › 设备」里可以改名和撤掉。" },
   "opt_server_at": { "message": "KeepEssence 地址：$1" },
   "opt_disconnect": { "message": "断开" },
+  "opt_disconnecting": { "message": "正在断开…" },
   "opt_disconnect_hint": { "message": "断开会撤掉这个浏览器，马上生效。" },
   "opt_disconnect_failed": { "message": "没断开：$1这个浏览器还接入着。" },
   "opt_disconnect_unreachable": { "message": "没断开：现在连不上 KeepEssence。这个浏览器还接入着，过一会儿再点一次「断开」。" },

@@ -649,3 +649,30 @@ test('a Chinese reason that ends with an English word and an ellipsis, in the Ch
 test('an English reason that ends with a full stop of full width, in the English interface: no space after it, by the letter of the rule (extension#56)', () => {
   assert.equal(wordsOf('en').notDisconnected('Too many requests。'), 'Not disconnected: Too many requests。This browser is still connected.');
 });
+
+/* extension#62 (the user-experience review: extension#59 comment 8011672428, taken over word for word by the body of
+   the ticket). From the press on "Disconnect" until the answer is back, the button says this in the place of its own
+   word. Each ends with the ellipsis, which is one character ("…") and not three full stops. The button's own word is
+   what it was (`SETTLED` above), and the page puts the new word on that button and nowhere else. */
+const DISCONNECTING = { zh_CN: '正在断开…', en: 'Disconnecting…' };
+
+test('the word the button "Disconnect" has while its answer is out is in both locale files word for word, and the options page puts it on that button and nowhere else (extension#62)', () => {
+  for (const locale of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+    const word = messages.opt_disconnecting?.message ?? '';
+    assert.equal(word, DISCONNECTING[locale], `${locale} opt_disconnecting`);
+    assert.ok(word.endsWith('\u2026') && !/[.。]/.test(word), `${locale}: it ends with the one-character ellipsis and holds no full stop: ${word}`);
+    assert.equal(messages.opt_disconnect?.message, SETTLED.opt_disconnect?.[locale], `${locale}: the button's own word is what it was`);
+    assert.notEqual(word, messages.opt_disconnect?.message, `${locale}: the two words differ`);
+  }
+  /* the page: one function puts the word on the button, with the button's own word as the other choice; the page's
+     script names the new entry there and nowhere else, and its document does not name it at all, so the button
+     starts with its own word */
+  const options = read('options.ts');
+  assert.ok(options.includes("$('disconnect').textContent = t(waiting ? 'opt_disconnecting' : 'opt_disconnect');"));
+  assert.equal(options.split('opt_disconnecting').length - 1, 1, 'the script names the entry once');
+  const html = read('options.html');
+  assert.ok(!html.includes('opt_disconnecting'), 'the document does not name the entry');
+  assert.ok(html.includes('<button id="disconnect" class="ghost" data-i18n="opt_disconnect"></button>'), 'the button starts with its own word');
+  assert.ok(!read('background.ts').includes('opt_disconnecting'), 'nothing but the options page says it');
+});

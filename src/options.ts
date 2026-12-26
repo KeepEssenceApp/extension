@@ -136,14 +136,24 @@ $('name').addEventListener('change', async () => {
 
 /* ---------------------------------------------------------------- connected */
 
+/** extension#62. The word on the button "Disconnect". From the press until the answer is back (20 seconds at the
+    most, lib/api.ts) the button says "Disconnecting…" in the place of its own word, so that a person can tell a
+    press that was taken and waits from one that was not taken. Only the word changes: the button is disabled for
+    that time as it was before, and nothing is added anywhere else on the page. */
+const disconnectSays = (waiting: boolean): void => {
+  $('disconnect').textContent = t(waiting ? 'opt_disconnecting' : 'opt_disconnect');
+};
+
 $('disconnect').addEventListener('click', async () => {
   const button = $<HTMLButtonElement>('disconnect');
   button.disabled = true;
+  disconnectSays(true);
   show($('disconnect-error'), null);
   const server = await serverAddress();
   const { credential } = await read('credential');
   const r = await api.revokeThisDevice({ server, lang, credential });
   button.disabled = false;
+  disconnectSays(false);
   /* extension#59. The answer is about the connection the button was pressed for. When this browser no longer holds
      that one (it is not connected any more, or it is connected again with a new code), nothing is done with the
      answer: the connection it holds now is not ended, and "Not disconnected: …" is not written under it. */
@@ -215,7 +225,14 @@ async function init(): Promise<void> {
      Before, it went only at the next press, so it could stand beside "Connected" of a connection made after it. A
      change that leaves the connection as it is (the queue, the name) leaves the line. */
   const connection = reach ? (stored.credential ?? '') : '';
-  if (connection !== shown) show($('disconnect-error'), null);
+  if (connection !== shown) {
+    show($('disconnect-error'), null);
+    /* extension#62. "Disconnecting…" is about the connection the button was pressed for as well. An answer can still
+       be out when this page shows another connection (revoked, found out, connected again with a new code): the
+       button then has its own word again, at once. Whether it can be pressed is not touched here: it stays disabled
+       until that answer is back, as it was before. A change that leaves the connection as it is leaves the word. */
+    disconnectSays(false);
+  }
   shown = connection;
 
   if (!reach) {

@@ -58,6 +58,7 @@
   "opt_connected_hint": { "message": "Rename or revoke it in KeepEssence under Settings › Devices." },
   "opt_server_at": { "message": "KeepEssence address: $1" },
   "opt_disconnect": { "message": "Disconnect" },
+  "opt_disconnecting": { "message": "Disconnecting…" },
   "opt_disconnect_hint": { "message": "Disconnecting revokes this browser. It takes effect at once." },
   "opt_disconnect_failed": { "message": "Not disconnected: $1 This browser is still connected." },
   "opt_disconnect_unreachable": { "message": "Not disconnected: KeepEssence can’t be reached right now. This browser is still connected. Try “Disconnect” again in a moment." },
