@@ -25,6 +25,18 @@ button.ghost { background: none; color: var(--ke-text); border-color: var(--ke-l
 button:disabled { opacity: .5; cursor: default; }
 .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 12px 0 8px; }
 .row .hint { margin: 0; }
+/* extension#66: the button "Disconnect" is as wide as the wider of its two words (its own, and the one it says while
+   its answer is out), so the hint to its right stays where it is when the word changes. Both words stand in the
+   button besides the one it says, each on a line of no height that is not drawn and not read out, and the button
+   takes the widest of the three. They are the catalogue's own words, in the language of the interface: the browser
+   puts an entry of the catalogue in the place of its name wherever a stylesheet of an extension names one the way
+   the two lines below do. No width is written here or anywhere, and no script measures one. Only this button: the
+   other buttons of its kind keep the width of their own word. A name the catalogue does not have stops the browser
+   from doing this for the names after it in this file (measured, docs/pitfalls.md): this file names these two
+   entries and no other, and no comment in it spells such a name out. */
+#disconnect::before, #disconnect::after { display: block; height: 0; overflow: hidden; visibility: hidden; white-space: nowrap; }
+#disconnect::before { content: "__MSG_opt_disconnect__" / ""; }
+#disconnect::after { content: "__MSG_opt_disconnecting__" / ""; }
 .code { margin: 18px 0 10px; min-height: 60px; font-size: 44px; line-height: 60px; font-weight: 700; letter-spacing: .08em; font-variant-numeric: tabular-nums; user-select: all; }
 .code.off { color: var(--ke-text-3); text-decoration: line-through; }
 /* extension#31: one line for each save that ended without being saved; what it is called takes the room there is and
