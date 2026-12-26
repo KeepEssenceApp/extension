@@ -7,9 +7,10 @@
 
    In a real Chromium with the unpacked test build, against the fake core on this machine:
 
-     1  a save whose address has the part ends without being saved: it waits in the queue with its address as it
-        came, and its line is kept without the part, with the query string and what follows "#" byte for byte as
-        they came; the same for a row of other addresses, and an address that has no such part is kept as it came
+     1  a save whose address has the part ends without being saved: its line is kept without the part, with the
+        query string and what follows "#" byte for byte as they came (since extension#81 it waits in the queue
+        without the part too; before, with its address as it came); the same for a row of other addresses, and
+        an address that has no such part is kept as it came
      2  seven days, with a clock the case gives the worker and the page: a line that is one millisecond short of
         them is still there, and at the full seven days it is gone, taken out in the same write as the change that
         read the lines (another save that ended; "Got it" on another line); the last line goes when the browser
@@ -374,7 +375,7 @@ after(async () => {
 
 /* ---------------------------------------------------------------- 1 */
 
-test('a save whose address has a `user:password@` part ends without being saved: its line is kept without that part, and the query string and what follows "#" are byte for byte what came; it waits in the queue with its address as it came; an address without such a part is kept as it came (extension#73)', T, async () => {
+test('a save whose address has a `user:password@` part ends without being saved: its line is kept without that part, and the query string and what follows "#" are byte for byte what came; it waits in the queue without that part too (extension#81; before, with its address as it came); an address without such a part is kept as it came (extension#73)', T, async () => {
   await fromTheStart();
   /* No options page while the saves end: a page that is open looks at the lines whenever they change, and asks the
      worker to take a part out that was kept. Here nothing but the save that ends writes the lines, and every write
@@ -394,8 +395,9 @@ test('a save whose address has a `user:password@` part ends without being saved:
     await inWorker(([info, tab]) => void globalThis.keTest.menu(info, tab), [{ menuItemId: 'save-link', pageUrl, linkUrl: CAME }, tabId]);
     const waiting = await until('the save to wait', async () => ((await stored('queue')) ?? [])[0]);
     key = waiting.key;
-    /* not touched by extension#73: what waits, and so what is sent, has the address as it came */
-    assert.equal(waiting.request.url, CAME, 'the save waits with its address as it came');
+    /* extension#81: what waits, and so what is sent, is without the part too. Before (extension#73 did not touch
+       it) it had the address as it came, and this line held that: `assert.equal(waiting.request.url, CAME, …)` */
+    assert.equal(waiting.request.url, KEPT, 'the save waits with its address without the part');
     assert.deepEqual([await mark(), await kept()], ['', []], 'while it waits: no mark, no line');
     /* given up: the ten minutes are not waited out; it is put where four more 409s leave it, and the next is the sixth */
     await until(

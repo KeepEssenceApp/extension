@@ -529,7 +529,11 @@ test('a line that was kept with a `user:password@` part (a line from before the 
   assert.equal(keptAt(odd, NOW), odd);
 });
 
-test('a kept line whose time cannot be counted from (it is not a number, or it is later than now) is counted from the moment it is read and has that moment as its time: it is not taken away at once and not kept without an end; the other lines keep their own time (extension#73, its comment 8094122555)', () => {
+/* extension#81: this case held a time later than now too (two rows of its table: later by a millisecond, later by
+   a year), counted from the read as a time that is not a number is. Such a time is no longer rewritten unless it
+   is later by more than seven days; the two rows are in the cases of extension#81 at the end of this file, the
+   first with its new expectation. What is held here for a time that is not a number is what it was. */
+test('a kept line whose time cannot be counted from (it is not a number) is counted from the moment it is read and has that moment as its time: it is not taken away at once and not kept without an end; the other lines keep their own time (extension#73, its comment 8094122555; a time later than now: extension#81, below)', () => {
   const good = line('good', { at: NOW - 3 * DAY });
   const cases: [what: string, at: unknown][] = [
     ['not a number: nothing', undefined],
@@ -538,8 +542,6 @@ test('a kept line whose time cannot be counted from (it is not a number, or it i
     ['not a number: a date written out', '2026-12-01T00:00:00Z'],
     ['not a number: digits in a string', String(NOW - DAY)],
     ['not a number: Infinity', Number.POSITIVE_INFINITY],
-    ['later than now: by a millisecond', NOW + 1],
-    ['later than now: by a year', NOW + 365 * DAY],
   ];
   for (const [what, at] of cases) {
     const odd = { key: 'odd', title: 'A made-up page', url: 'https://example.com/reset?a=b', at } as NotSaved;
@@ -562,7 +564,8 @@ test('a kept line whose time cannot be counted from (it is not a number, or it i
   const fine = [line('now', { at: NOW })];
   assert.equal(keptAt(fine, NOW), fine);
   assert.deepEqual(keptAt([line('first', { at: 0 }), line('before', { at: -1 })], NOW), [], 'a time long ago is a time: such a line has been there seven days');
-  assert.ok(read('lib/notsaved.ts').includes('      const at = Number.isFinite(line.at) && line.at <= now ? line.at : now;\n'));
+  /* extension#81: was `line.at <= now`, so every time later than now was counted from the read */
+  assert.ok(read('lib/notsaved.ts').includes('      const at = Number.isFinite(line.at) && line.at - now <= NOT_SAVED_MS ? line.at : now;\n'));
 });
 
 test('a line without a title shows its address up to the "?": the scheme, the host and the path, without the query string and without what follows "#", and nothing in their place; its link goes to the whole address that is kept; a line with a title is as it was (extension#73)', () => {
@@ -729,4 +732,103 @@ test('a change of the lines alone is followed with the lines alone: the listener
      the case above: three lines) nothing is noted, so there is nothing a listener could ask about who wrote. */
   assert.equal(options.split("'ke-tidy'").length - 1, 1);
   assert.equal(options.split("'ke-seen'").length - 1, 1, 'the two things the page asks of the worker about the lines: each in its one place, as before');
+});
+
+/* ---------------------------------------------------------------- extension#81 */
+
+/* extension#81, its third part (which cases: its comment 8099045909). A line whose time is later than now is not
+   rewritten and is there, as a line that was left just now is; only a time later than now by more than seven days
+   is rewritten to now. So a clock that was slow at one read takes no line away early when it is right again.
+   Before (extension#73, its comment 8094122555) every time later than now was rewritten to the moment of the read.
+   Here: the library at its edges. With a clock the case gives the worker and the page:
+   tests/e2e/address-part.test.mjs. */
+const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+
+test('a line whose time is later than now is left as it is and is there: later by a millisecond, by days, by exactly seven days; the list is the same list, so nothing is written. Later by more than seven days (a millisecond more is more): counted from the read, as a time that is not a number is (extension#81)', () => {
+  const good = line('good', { at: NOW - 3 * DAY });
+  const left: [what: string, at: number][] = [
+    ['later by a millisecond', NOW + 1],
+    ['later by an hour', NOW + HOUR],
+    ['later by two days', NOW + 2 * DAY],
+    ['later by a millisecond less than seven days', NOW + NOT_SAVED_MS - 1],
+    ['later by exactly seven days: that is not more than seven days', NOW + NOT_SAVED_MS],
+  ];
+  for (const [what, at] of left) {
+    const later = line('later', { at });
+    const lines = [later, good];
+    const before = JSON.stringify(lines);
+    const got = keptAt(lines, NOW);
+    assert.equal(got, lines, `${what}: the same list, so the caller writes nothing`);
+    assert.ok(got[0] === later && got[0].at === at, `${what}: the record it was, with the time it had`);
+    assert.equal(JSON.stringify(lines), before, what);
+    /* it has its own time, and its own seven days from it: there a millisecond short of them, gone at them */
+    assert.deepEqual(keptAt(lines, at + NOT_SAVED_MS - 1).map((l) => l.key), ['later'], `${what}: still there a millisecond short of seven days after its own time`);
+    assert.deepEqual(keptAt(lines, at + NOT_SAVED_MS), [], `${what}: gone seven days after its own time`);
+    /* read at its own time, and at any time between: the record it was */
+    assert.equal(keptAt(lines, at)[0], later, what);
+    assert.equal(keptAt(lines, NOW + 1)[0], later, what);
+  }
+  /* so a time that is wrong by less than seven days keeps its line up to seven days longer than a line may stay:
+     accepted on extension#81 (comment 8099045909). At the edge: a millisecond short of fourteen days from now it
+     is there, at fourteen days it is gone */
+  const edge = [line('edge', { at: NOW + NOT_SAVED_MS })];
+  assert.equal(keptAt(edge, NOW + 2 * NOT_SAVED_MS - 1), edge);
+  assert.deepEqual(keptAt(edge, NOW + 2 * NOT_SAVED_MS), []);
+
+  const rewritten: [what: string, at: number][] = [
+    ['later by seven days and a millisecond', NOW + NOT_SAVED_MS + 1],
+    ['later by eight days', NOW + 8 * DAY],
+    ['later by a year', NOW + 365 * DAY],
+  ];
+  for (const [what, at] of rewritten) {
+    const odd: NotSaved = { key: 'odd', title: 'A made-up page', url: 'https://example.com/reset?a=b', at };
+    const got = keptAt([odd, good], NOW);
+    /* not taken away at once: it is there, with the moment of the read as its time, and otherwise as it was */
+    assert.deepEqual(got[0], { key: 'odd', title: 'A made-up page', url: 'https://example.com/reset?a=b', at: NOW }, what);
+    assert.equal(got[1], good, `${what}: the other line keeps its own time`);
+    assert.equal(got.length, 2);
+    /* counted from the read, once: seven days from it */
+    assert.equal(keptAt(got, NOW + DAY), got, `${what}: counted from the read, once`);
+    assert.deepEqual(keptAt(got, NOW + NOT_SAVED_MS - 1).map((l) => l.key), ['odd'], `${what}: still there just short of seven days after the read`);
+    assert.deepEqual(keptAt(got, NOW + NOT_SAVED_MS), [], `${what}: gone at the full seven days after the read`);
+  }
+  /* the edge is said by the one number that says seven days, in the one place that reads the lines */
+  const lib = read('lib/notsaved.ts');
+  assert.ok(lib.includes('      const at = Number.isFinite(line.at) && line.at - now <= NOT_SAVED_MS ? line.at : now;\n'));
+  assert.ok(lib.includes('    .filter((line) => now - line.at < NOT_SAVED_MS);\n'), 'the seven days of a line, by its own time, are what they were');
+  assert.ok(!/new URL|Date\.now|new Date/.test(lib), 'the library still has no clock of its own');
+});
+
+test('the clock of the computer is slow at one read and right at the next. Slow by two days, and slow by a millisecond less than seven days: both lines are still there, with the times they had, and the slow read had nothing to write. Slow by eight days: both lines are gone when the clock is right again, which is the accepted cost (extension#81, its comment 8099045909)', () => {
+  /* two lines, left an hour and a minute before the true time, which is NOW */
+  const lines = [line('an-hour-ago', { at: NOW - HOUR }), line('a-minute-ago', { at: NOW - MINUTE })];
+  const before = JSON.stringify(lines);
+  for (const [what, slowBy] of [['slow by two days', 2 * DAY], ['slow by a millisecond less than seven days', NOT_SAVED_MS - 1]] as const) {
+    const atTheSlowRead = keptAt(lines, NOW - slowBy);
+    assert.equal(atTheSlowRead, lines, `${what}: the same list at the slow read, so nothing is written`);
+    const whenRight = keptAt(atTheSlowRead, NOW);
+    assert.equal(whenRight, lines, `${what}: and the same list when the clock is right again`);
+    assert.deepEqual(whenRight.map((l) => [l.key, l.at]), [['an-hour-ago', NOW - HOUR], ['a-minute-ago', NOW - MINUTE]], `${what}: both still there, with their own times`);
+    /* each still goes seven days after it was left, by the right clock: not sooner, not later */
+    assert.deepEqual(keptAt(whenRight, NOW - HOUR + NOT_SAVED_MS - 1).map((l) => l.key), ['an-hour-ago', 'a-minute-ago'], what);
+    assert.deepEqual(keptAt(whenRight, NOW - HOUR + NOT_SAVED_MS).map((l) => l.key), ['a-minute-ago'], what);
+    assert.deepEqual(keptAt(whenRight, NOW - MINUTE + NOT_SAVED_MS), [], what);
+  }
+  /* the edge, with a line left at the very moment of the read: a clock slow by exactly seven days leaves it as it
+     is; slow by a millisecond more, it is counted from the slow read, and is gone when the clock is right again */
+  const justNow = [line('just-now', { at: NOW })];
+  assert.equal(keptAt(justNow, NOW - NOT_SAVED_MS), justNow, 'slow by exactly seven days: left as it is');
+  assert.deepEqual(keptAt(justNow, NOW - NOT_SAVED_MS - 1).map((l) => [l.key, l.at]), [['just-now', NOW - NOT_SAVED_MS - 1]], 'slow by seven days and a millisecond: counted from the slow read');
+  assert.deepEqual(keptAt(keptAt(justNow, NOW - NOT_SAVED_MS - 1), NOW), [], 'and gone when the clock is right again');
+
+  /* slow by eight days: the accepted cost, pinned. Both lines are later than the slow now by more than seven days,
+     so both are counted from the slow read; with the clock right again both have had their seven days */
+  const slow = NOW - 8 * DAY;
+  const atTheSlowRead = keptAt(lines, slow);
+  assert.deepEqual(atTheSlowRead, [{ ...lines[0], at: slow }, { ...lines[1], at: slow }], 'slow by eight days: both have the slow now as their time, and are otherwise what they were');
+  assert.deepEqual(atTheSlowRead.map((l) => Object.keys(l).join()), ['key,title,url,at', 'key,title,url,at']);
+  assert.equal(keptAt(atTheSlowRead, slow + NOT_SAVED_MS - 1), atTheSlowRead, 'while the clock stays slow they stay');
+  assert.deepEqual(keptAt(atTheSlowRead, NOW), [], 'slow by eight days: both lines are gone when the clock is right again');
+  assert.equal(JSON.stringify(lines), before, 'the list handed in is not changed');
 });

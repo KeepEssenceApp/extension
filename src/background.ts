@@ -19,6 +19,7 @@
 
    Runs as a service worker, so nothing here lives in memory across events. */
 import { LIMITS, SAVE_MESSAGES } from './generated/contract.ts';
+import { bareQueue, bareRequest } from './lib/address.ts';
 import * as api from './lib/api.ts';
 import { imageFrames } from './lib/frames.ts';
 import { fromBase64, prepareImage } from './lib/image.ts';
@@ -180,11 +181,15 @@ async function send(conn: api.Conn, entry: PendingSave): Promise<Sent> {
 /* ---------------------------------------------------------------- the queue */
 
 let chain: Promise<unknown> = Promise.resolve();
-/** One change to the stored queue at a time. */
+/** One change to the stored queue at a time.
+    extension#81: whenever the queue is read here it is read as it is to wait (lib/address.ts, `bareQueue`): a save
+    that was queued with a `user:password@` part in its address, by a version before that was taken out, is without
+    it. What is written is that, so the part goes out of what is stored too, and it is gone before the save is sent
+    again. Nothing is written when no save had it. */
 function withQueue<T>(change: (queue: PendingSave[]) => Promise<{ queue: PendingSave[]; value: T }>): Promise<T> {
   const next = chain.then(async () => {
     const { queue = [] } = await read('queue');
-    const out = await change(queue);
+    const out = await change(bareQueue(queue));
     if (out.queue !== queue) await write({ queue: out.queue });
     return out.value;
   });
@@ -198,6 +203,11 @@ const keep = (entry: PendingSave) =>
     const added = enqueue(queue, entry);
     return { queue: added.queue, value: added.ok };
   });
+
+/** extension#81. The queue is read, and nothing else is done (`withQueue`): a save an older version queued with the
+    part in its address loses it in what is stored, also while this browser is not connected and nothing is sent.
+    Done when the worker starts, when the browser starts and when the extension is installed or updated. */
+const tidyQueue = (): Promise<void> => withQueue(async (queue) => ({ queue, value: undefined })).catch(() => {});
 
 let retry: ReturnType<typeof setTimeout> | undefined;
 /** Looks at the queue again in a while. `notBefore`: the first save in it waits out a 409 until then. Never longer
@@ -347,7 +357,9 @@ async function ready(tabId: number | undefined): Promise<string | null> {
   return null;
 }
 
-const newSave = (request: SaveRequest): PendingSave => ({ key: crypto.randomUUID(), request, at: Date.now() });
+/** A press becomes a save here. extension#81: with its address without the `user:password@` part (lib/address.ts,
+    `bareRequest`), so that is what is queued, what is sent again and what is sent at once. */
+const newSave = (request: SaveRequest): PendingSave => ({ key: crypto.randomUUID(), request: bareRequest(request), at: Date.now() });
 
 /** A request without an image. Text is checked against the shared rule first. */
 async function saveRequest(request: SaveRequest, tabId: number | undefined, confirmed = false): Promise<void> {
@@ -484,11 +496,13 @@ async function menus(): Promise<void> {
 chrome.runtime.onInstalled.addListener((details) => {
   void menus();
   void tidy(); // extension#73: a new version reads the lines an older one kept
+  void tidyQueue(); // extension#81: and the queue an older one kept
   if (details.reason === 'install') void chrome.runtime.openOptionsPage(); // first use: connecting starts there
 });
 chrome.runtime.onStartup.addListener(() => {
   void menus();
   void tidy(); // extension#73: every time the browser starts
+  void tidyQueue(); // extension#81
 });
 chrome.action.onClicked.addListener((tab) => void pressed(tab, 'toolbar'));
 chrome.commands.onCommand.addListener((command, tab) => {
@@ -516,6 +530,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && 'notSaved' in changes) void standing();
 });
 void standing();
+
+/* extension#81: whenever the worker starts, the queue is read as it is to wait, connected or not */
+void tidyQueue();
 
 /* what is waiting goes out when the browser is back online, and whenever the worker wakes */
 self.addEventListener('online', () => void flushQueue());
