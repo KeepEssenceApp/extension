@@ -28,7 +28,8 @@
      7  "Refused…" is said and "Got it" is pressed on a line, or a line comes: the line goes, or is there, and the
         page still says "Refused…" beside the button; an address typed and not saved stays; no further code
      8  after a change of the lines alone, the card of the lines is, to the letter, the card of an options page
-        opened at that moment
+        opened at that moment; a line that has had its seven days and comes with such a change is not drawn, and
+        the worker is asked to take it out, as when the page is opened
 
    Case 6 is what the ticket added after the first commit of this change was read (its comment 8099649216). It
    was written before the script was changed for it, and it was red on the script as that commit left it
@@ -729,16 +730,21 @@ test('"Refused…" is said and the lines change, they alone: "Got it" is pressed
 
 /* ---------------------------------------------------------------- 8 */
 
-test('after a change of the lines alone, everything on the page that comes from the lines is as on an options page opened at that moment: the card, whole (shown or not, its heading, the small line under it, each line with its text, its link or none, its note when it is cut, and its button), to the letter; the page read nothing from what is stored for it (extension#80; the shorter way draws all that the long way drew)', T, async () => {
+test('after a change of the lines alone, everything on the page that comes from the lines is as on an options page opened at that moment: the card, whole (shown or not, its heading, the small line under it, each line with its text, its link or none, its note when it is cut, and its button), to the letter; the page read nothing from what is stored for it; a line that has had its seven days and comes with such a change is not drawn, and the worker is asked to take it out (extension#80; the shorter way draws all that the long way drew, and looks at the lines the same way)', T, async () => {
   await connected();
   const at = Date.now() - DAY;
   const titled = { key: 'made-up-80-whole-titled', title: '编造的有标题的一页', url: 'https://example.com/whole/titled?step=2#part-3', at };
   const long = { key: 'made-up-80-whole-long', title: `编造的标题很长的一页 ${'a made-up word '.repeat(30)}end`, url: 'https://example.com/whole/long', at };
   const address = { key: 'made-up-80-whole-address', url: 'https://example.com/whole/address-only?step=2#part-3', at };
   const neither = { key: 'made-up-80-whole-neither', at };
+  /* a line that has had its seven days, by the real clock: these lines are written by another page, not by the worker,
+     which never writes such a line */
+  const over = { key: 'made-up-80-whole-over', title: '编造的满了七天的一页', url: 'https://example.com/whole/over', at: Date.now() - SEVEN_DAYS - 60000 };
   const found = [];
+  /** what the last change wrote into the document */
+  let wrote = [];
   /* one change of the lines alone, made by `step`; then the card here and on a page opened now */
-  const compared = async (what, step, wantedKeys, asked) => {
+  const compared = async (what, step, wantedKeys, asked, changes = ['notSaved']) => {
     const from = await fromNow();
     await step();
     await keeps(`${what}: what is stored`, wantedKeys);
@@ -746,9 +752,10 @@ test('after a change of the lines alone, everything on the page that comes from 
     const happened = await since(from);
     const here = await cardWhole(options);
     const opened = await cardOfAPageOpenedNow();
-    found.push({ what, same: here === opened, letters: here.length, askedOfWhatIsStored: happened.askedOfWhatIsStored, changed: happened.changed, theCoreHeard: happened.theCoreHeard });
-    assert.deepEqual([happened.changed, happened.askedOfWhatIsStored, happened.theCoreHeard, happened.codesAsked], [['notSaved'], asked, [], 0], `${what}: one change, of the lines alone; the page read nothing from what is stored; the core heard nothing`);
+    found.push({ what, same: here === opened, letters: here.length, askedOfWhatIsStored: happened.askedOfWhatIsStored, changed: happened.changed, written: happened.written.length, theCoreHeard: happened.theCoreHeard });
+    assert.deepEqual([happened.changed, happened.askedOfWhatIsStored, happened.theCoreHeard, happened.codesAsked], [changes, asked, [], 0], `${what}: the lines alone changed in what is stored; the page read nothing from it; the core heard nothing`);
     assert.equal(here, opened, `${what}: the card is, to the letter, the card of an options page opened now`);
+    wrote = happened.written;
     return here;
   };
   try {
@@ -764,6 +771,12 @@ test('after a change of the lines alone, everything on the page that comes from 
     card = await compared('the lines with a link went', () => seed([neither]), [neither.key], []);
     const without = /<p id="not-saved-next"[^>]*>([^<]*)</.exec(card)?.[1] ?? '';
     assert.ok(withLinks.length > 0 && without.length > 0 && without !== withLinks && card.split(' href="').length - 1 === 0, 'the other small line, and no link');
+    /* a line that has had its seven days comes with the line that is there. The page looks at the lines as it does
+       when it is opened: the line is not drawn (nothing is written into the document: the card is what it was), and
+       the worker is asked, once, to take it out of what is stored; the worker's writing is the second change */
+    const was = card;
+    card = await compared('a line that has had its seven days came with the others', () => seed([neither, over]), [neither.key], ['message ke-tidy'], ['notSaved', 'notSaved']);
+    assert.deepEqual([card === was, wrote], [true, []], 'the line that has had its seven days was not drawn: the card is what it was, and nothing was written into the document');
     /* the lines are taken away altogether, as they go with the queue: the change has no lines */
     card = await compared('the lines were taken away', () => aside.evaluate(() => chrome.storage.local.remove('notSaved')), [], []);
     assert.ok(/<section[^>]* hidden/.test(card) && card.split('<li>').length - 1 === 0, 'no card');
