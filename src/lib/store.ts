@@ -1,7 +1,8 @@
 /* What this extension keeps in chrome.storage.local: the server address, the device (its name
    and its credential, which is never shown), the shared rules it last fetched, saves that
    are waiting, and of a save that ended without being saved the title and the address of its page
-   (extension#31). Nothing of what the user saved comes back from the core, so nothing of it is here. */
+   (extension#31), for seven days at the most (extension#73). Nothing of what the user saved comes
+   back from the core, so nothing of it is here. */
 import { serverOrigin } from './items.ts';
 import type { Meta, NotSaved, PendingSave } from './types.ts';
 

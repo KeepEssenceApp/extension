@@ -10,7 +10,8 @@
      1  given up at the sixth 409: the line (the page's title, a link that opens the page in a new tab, the button),
         the head that counts the lines, the mark past its old five seconds; "Got it" takes the line and the mark away
      2  several, of both endings (given up; refused by the core when sent again), in the order they ended: a save
-        without a title shows its address, a title without an address is not a link, a save with neither has the
+        without a title shows its address (extension#73: up to its "?"; before, the whole of it), a title without an
+        address is not a link, a save with neither has the
         settled words of extension#69 and is not a link (before, it left no line); "Got it" takes away its own
         line only, and the mark stays until the last one is gone
      3  a tab's own mark (a page that cannot be scripted) still shows for its five seconds and still goes: to nothing
@@ -38,10 +39,16 @@
     11  which sentence the small line says: the one about opening a title only while a line is a link, the shorter
         one while none is; it changes both ways on the page as it stands
     12  the tooltip: on a line that is cut, the line's own text whole (the title of a line that shows a title, not
-        its address; the address of a line that shows its address); none on a line that fits; the buttons are given
-        to assistive technology as before
+        its address; the address of a line that shows its address, as far as the line shows it: extension#73, up to
+        its "?"); none on a line that fits; the buttons are given to assistive technology as before
     13  the tooltip follows the window: wide, narrow, wide, narrow; and one pixel at a time across the place where
         each line starts to fit (found at run time), a line has it exactly when its text is wider than its box
+
+   extension#73: a line without a title shows its address only up to the "?", and its link goes to the whole
+   address as before. Cases 2 and 12 had such a line whose address was long in its query string; it is long in its
+   path now, with a query string after it, so that the line is still one that is cut, and each case has one more
+   line whose address is long only in its query string. What is kept of an address, how long a line stays and where
+   the lines that have been there seven days are taken out: tests/e2e/not-saved-kept.test.mjs.
 
    The words are the user-experience review's (extension#31 comment 7877061454; the English line of 6: extension#13
    comment 7865428585; the line of a save with neither: extension#31 comment 8086175669, the same in the body of
@@ -430,9 +437,14 @@ test('a queued save that is given up at the sixth 409 keeps a line on the option
 
 /* ---------------------------------------------------------------- 2 */
 
-test('several saves that ended, of both endings, each on its line in the order they ended: without a title the address itself, a title without an address is not a link, a save with neither has the settled words and is not a link either; "Got it" takes its own line away and the "!" stays until the last line is cleared (extension#31; the line of the save with neither: extension#69, before it left none)', T, async () => {
+test('several saves that ended, of both endings, each on its line in the order they ended: without a title the address, up to its "?" (extension#73; before, the whole address), a title without an address is not a link, a save with neither has the settled words and is not a link either; "Got it" takes its own line away and the "!" stays until the last line is cleared (extension#31; the line of the save with neither: extension#69, before it left none)', T, async () => {
   await fromTheStart();
-  const long = `https://made-up.invalid/31/a-link?${'x'.repeat(400)}`;
+  /* extension#73: a line without a title shows its address up to the "?". The address is long in its path, so that
+     the line is still cut where it does not fit, and a query string and a part after "#" follow, which the line does
+     not show; the link goes to the whole address. Before, the address was long in its query string
+     (`…/a-link?xxx…`) and the line showed the whole of it. */
+  const longShown = `https://made-up.invalid/31/a-link/${'x'.repeat(400)}`;
+  const long = `${longShown}?made=up&${'q'.repeat(40)}#part-3`;
   const first = madeUp('first', { kind: 'link', url: 'https://made-up.invalid/31/first', title: '编造的第一页', entry: 'toolbar' });
   /* refused by the core when they are sent again: a link saved from the right-click menu (it never has a title); a
      selection from a page that is not a web page (a title, no address); a selection that has neither */
@@ -446,7 +458,7 @@ test('several saves that ended, of both endings, each on its line in the order t
   /* extension#69: the save with neither has a line too, the fourth (it ended last), with the catalogue's words and
      no link. Before, there were three lines. */
   const untitled = row(UNTITLED[lang], null);
-  const four = lines(row('编造的第一页', 'https://made-up.invalid/31/first'), row(long, long), row('编造的文件页', null), untitled);
+  const four = lines(row('编造的第一页', 'https://made-up.invalid/31/first'), row(longShown, long), row('编造的文件页', null), untitled);
   await shows('four lines, in the order the saves ended', four);
   const kept = await stored('notSaved');
   const notified = await until('all four to be said', async () => ((await wouldNotify()).length >= 4 ? wouldNotify() : null));
@@ -476,11 +488,15 @@ test('several saves that ended, of both endings, each on its line in the order t
   assert.deepEqual([described, await options.locator('#not-saved-list').getAttribute('aria-labelledby')], [[true, true, true, true], 'not-saved-line']);
   /* extension#71: nothing in the card is given a label of its own, as before. Of a tooltip there is exactly one: on
      the line that is cut (the long address), and it says that line's own text; the three lines that fit have none.
-     Before extension#71 nothing in the card had a tooltip at all. */
+     Before extension#71 nothing in the card had a tooltip at all.
+     extension#73: that line's own text is the address up to the "?", so that is what the tooltip says: nothing of
+     the query string and nothing of what follows "#". Before, it was the whole address. */
   assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [aria-label]').length), 0);
   assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [title]').length), 1);
-  assert.deepEqual(await tipsOf(), [null, long, null, null]);
-  assert.equal((await card()).rows[1].text, long, 'the tooltip of the line that is cut is the text of that line');
+  assert.deepEqual(await tipsOf(), [null, longShown, null, null]);
+  assert.equal((await card()).rows[1].text, longShown, 'the tooltip of the line that is cut is the text of that line');
+  assert.ok(!/[?#]/.test(longShown) && long.startsWith(`${longShown}?`), 'which ends before the "?"');
+  assert.equal((await card()).rows[1].link, long, 'and the link goes to the whole address');
   /* extension#69: the line of the save with neither is made as the line with a title and no address is made (a span,
      nothing to press), and its button is given to assistive technology the same way: called by its word, described
      by the text of its own line */
@@ -490,7 +506,25 @@ test('several saves that ended, of both endings, each on its line in the order t
   assert.deepEqual(how[3], { tag: 'SPAN', href: null, target: null, role: null, tabindex: null, describedByItsOwnLine: true, parts: 2 });
   const told = await readOut();
   console.log(`# found, the buttons of the four lines as the browser gives them to assistive technology, interface ${lang}: ${JSON.stringify(told.map((b) => b && { ...b, description: b.description?.slice(0, 60) ?? null }))}`);
-  assert.deepEqual(told, ['编造的第一页', long, '编造的文件页', UNTITLED[lang]].map((description) => ({ role: 'button', name: WORDS[lang].seen, description })));
+  assert.deepEqual(told, ['编造的第一页', longShown, '编造的文件页', UNTITLED[lang]].map((description) => ({ role: 'button', name: WORDS[lang].seen, description })));
+
+  /* extension#73, seen from the address this case had before: long only in its query string. Its line shows the
+     short part before the "?", so it fits: it is not cut and has no tooltip, and its link goes to the whole
+     address. Before, this was the line that showed the whole address and was cut. It is a fifth line, and it is
+     cleared here, so that what follows finds the four lines it found before. */
+  const queryOnlyShown = 'https://made-up.invalid/31/a-link';
+  const queryOnly = `${queryOnlyShown}?${'x'.repeat(400)}`;
+  const fifth = madeUp('a-link-long-in-its-query-only', { kind: 'link', url: queryOnly, entry: 'context-menu', ...REFUSED });
+  await goOut([fifth]);
+  await shows('five lines', lines(...four.rows, row(queryOnlyShown, queryOnly)));
+  const last = (await fitting())[4];
+  console.log(`# found, a line without a title whose address is long only in its query string, interface ${lang}: ${JSON.stringify({ text: last.text, tooltip: last.tip, widerThanItsBox: last.wider, linkLength: (await card()).rows[4].link.length, keptLength: (await stored('notSaved'))[4].url.length })}`);
+  assert.deepEqual([last.text, last.tip, last.wider], [queryOnlyShown, null, false], 'shown short, not cut, no tooltip');
+  assert.equal((await card()).rows[4].link, queryOnly, 'the link goes to the whole address');
+  assert.equal((await stored('notSaved'))[4].url, queryOnly, 'which is what is kept');
+  assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [title]').length), 1, 'still the one tooltip of the line that is cut');
+  await gotIt(4);
+  await shows('four lines again', four);
 
   /* "Got it" on the second line, from the keyboard: that line goes, the others stay where they were, the head counts
      three, and the keyboard is on the button of the line that took its place */
@@ -1013,11 +1047,15 @@ test('the small line says the sentence about opening a title only while a line i
 
 /* ---------------------------------------------------------------- 12 */
 
-test('a line that is cut has the browser\'s own tooltip, and it says the whole of what the line shows: the title of a line that shows a title (not its address), the address of a line that shows its address; a line that fits has none; the buttons are given to assistive technology as before (extension#71)', T, async () => {
+test('a line that is cut has the browser\'s own tooltip, and it says the whole of what the line shows: the title of a line that shows a title (not its address), the address of a line that shows its address, as far as the line shows it (up to its "?": extension#73); a line that fits has none; the buttons are given to assistive technology as before (extension#71)', T, async () => {
   await fromTheStart();
   const longTitle = '编造的一篇很长的文章：怎样在一个周末里把二十年的旧照片整理完，又不把自己累垮，还能顺手做一本相册送给家里人，七十一';
   const longTitleOnly = 'A made-up page with a very long title about nothing in particular, written only so that it cannot fit on one line of the card, seventy-one';
-  const longAddress = `https://made-up.invalid/71/a-long-address?${'y'.repeat(300)}`;
+  /* extension#73: a line without a title shows its address up to the "?". The address is long in its path, so that
+     the line is still one that is cut, and a query string and a part after "#" follow, which the line does not show.
+     Before, the address was long in its query string (`…/a-long-address?yyy…`) and the line showed the whole of it. */
+  const longAddressShown = `https://made-up.invalid/71/a-long-address/${'y'.repeat(300)}`;
+  const longAddress = `${longAddressShown}?made=up&${'q'.repeat(40)}#part-3`;
   const titled = 'https://made-up.invalid/71/the-page-of-the-long-title';
   await goOut([
     madeUp('71-long-title-and-address', { kind: 'link', url: titled, title: longTitle, entry: 'toolbar', ...REFUSED }),
@@ -1026,7 +1064,7 @@ test('a line that is cut has the browser\'s own tooltip, and it says the whole o
     madeUp('71-short-title', { kind: 'link', url: 'https://made-up.invalid/71/short', title: '编造的短标题', entry: 'toolbar', ...REFUSED }),
     madeUp('71-neither-fits', { kind: 'text', text: '编造的一段字，七十一，其五', entry: 'context-menu', ...REFUSED }),
   ]);
-  const rows = [row(longTitle, titled), row(longAddress, longAddress), row(longTitleOnly, null), row('编造的短标题', 'https://made-up.invalid/71/short'), row(UNTITLED[lang], null)];
+  const rows = [row(longTitle, titled), row(longAddressShown, longAddress), row(longTitleOnly, null), row('编造的短标题', 'https://made-up.invalid/71/short'), row(UNTITLED[lang], null)];
   await shows('five lines', lines(...rows));
   const found = await fitting();
   const how = await made();
@@ -1038,15 +1076,21 @@ test('a line that is cut has the browser\'s own tooltip, and it says the whole o
   /* which lines do not fit, found by laying each text out by itself: the first three */
   assert.deepEqual(found.map((l) => l.wider), [true, true, true, false, false]);
   /* a line that is cut says the whole of what it shows; a line that fits has no tooltip */
-  assert.deepEqual(found.map((l) => l.tip), [longTitle, longAddress, longTitleOnly, null, null]);
+  assert.deepEqual(found.map((l) => l.tip), [longTitle, longAddressShown, longTitleOnly, null, null]);
   for (const l of found) assert.equal(l.tip, l.wider ? l.text : null);
   /* the line that shows a title: the tooltip is the title. It is not the address, which the line still goes to */
   assert.notEqual(found[0].tip, titled);
   assert.ok(!found[0].tip.includes('made-up.invalid') && !found[0].tip.includes('://'), 'nothing of the address in it');
   assert.equal((await card()).rows[0].link, titled);
-  /* the line that shows its address: the tooltip is that address, whole (the line shows as much of it as fits) */
-  assert.equal(found[1].tip, (await card()).rows[1].link);
-  assert.equal(found[1].tip.length, longAddress.length);
+  /* the line that shows its address: the tooltip is what the line shows of it, whole (the line draws as much of
+     that as fits). extension#73: what the line shows is the address up to the "?", so the tooltip has nothing of the
+     query string and nothing of what follows "#"; the link still goes to the whole address. Before, the line showed
+     the whole address, and the tooltip was that: the same as the link. */
+  assert.equal(found[1].tip, longAddressShown);
+  assert.equal(found[1].tip.length, longAddressShown.length);
+  assert.ok(!/[?#]/.test(found[1].tip) && !found[1].tip.includes('made=up') && !found[1].tip.includes('part-3'), 'nothing of the query string, nothing of what follows "#"');
+  assert.equal((await card()).rows[1].link, longAddress, 'the link goes to the whole address');
+  assert.ok(longAddress.startsWith(`${found[1].tip}?`));
   /* the browser's own: an attribute on the name itself. No element is added to a line, nothing in the card has a
      label of its own, and nothing else in the card has a tooltip (not the head, not the small line, not a button) */
   assert.deepEqual(how.map((h) => [h.tag, h.parts, h.describedByItsOwnLine, h.role, h.tabindex]), [['A', 2, true, null, null], ['A', 2, true, null, null], ['SPAN', 2, true, null, null], ['A', 2, true, null, null], ['SPAN', 2, true, null, null]]);
@@ -1054,19 +1098,31 @@ test('a line that is cut has the browser\'s own tooltip, and it says the whole o
   assert.deepEqual(await options.evaluate(() => [...document.querySelectorAll('#not-saved [title]')].map((el) => [...el.parentElement.parentElement.children].indexOf(el.parentElement))), [0, 1, 2], 'the three names, each in its own line');
   /* the buttons, as the browser gives them to assistive technology: called by their word and described by the text
      of their line, with a tooltip on the line or without, exactly as before */
-  assert.deepEqual(told, [longTitle, longAddress, longTitleOnly, '编造的短标题', UNTITLED[lang]].map((description) => ({ role: 'button', name: WORDS[lang].seen, description })));
+  assert.deepEqual(told, [longTitle, longAddressShown, longTitleOnly, '编造的短标题', UNTITLED[lang]].map((description) => ({ role: 'button', name: WORDS[lang].seen, description })));
 
   /* the first line cleared: every other line keeps what it had, on its own line */
   await gotIt(0);
   await shows('four lines', lines(...rows.slice(1)));
-  assert.deepEqual(await tipsOf(), [longAddress, longTitleOnly, null, null]);
+  assert.deepEqual(await tipsOf(), [longAddressShown, longTitleOnly, null, null]);
   /* the page loaded again: the same */
   await options.reload();
   await options.waitForLoadState();
   await until('a view', async () => (await view()) !== 'loading');
   await shows('four lines on the page loaded again', lines(...rows.slice(1)));
-  assert.deepEqual(await tipsOf(), [longAddress, longTitleOnly, null, null]);
-  assert.deepEqual(await readOut(), [longAddress, longTitleOnly, '编造的短标题', UNTITLED[lang]].map((description) => ({ role: 'button', name: WORDS[lang].seen, description })));
+  assert.deepEqual(await tipsOf(), [longAddressShown, longTitleOnly, null, null]);
+  assert.deepEqual(await readOut(), [longAddressShown, longTitleOnly, '编造的短标题', UNTITLED[lang]].map((description) => ({ role: 'button', name: WORDS[lang].seen, description })));
+  /* extension#73, seen from the address this case had before: long only in its query string. Its line shows the
+     short part before the "?", so it fits: no tooltip, and its link goes to the whole address. Before, this was a
+     line that showed the whole address, was cut, and had the whole address as its tooltip. */
+  const queryOnlyShown = 'https://made-up.invalid/71/a-long-address';
+  const queryOnly = `${queryOnlyShown}?${'y'.repeat(300)}`;
+  await goOut([madeUp('71-long-only-in-its-query', { kind: 'link', url: queryOnly, entry: 'context-menu', ...REFUSED })]);
+  await shows('five lines, the last one long only in its query string', lines(...rows.slice(1), row(queryOnlyShown, queryOnly)));
+  const last = (await fitting()).at(-1);
+  console.log(`# found, a line without a title whose address is long only in its query string, interface ${lang}: ${JSON.stringify({ text: last.text, tooltip: last.tip, widerThanItsBox: last.wider, linkLength: (await card()).rows.at(-1).link.length })}`);
+  assert.deepEqual([last.text, last.tip, last.wider], [queryOnlyShown, null, false], 'shown short, not cut, no tooltip');
+  assert.equal((await card()).rows.at(-1).link, queryOnly, 'the link goes to the whole address');
+  assert.deepEqual(await tipsOf(), [longAddressShown, longTitleOnly, null, null, null]);
   await allCleared();
   assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [title]').length), 0);
   await until('the mark gone', async () => (await mark()) === '', 5000);

@@ -2,12 +2,12 @@
    in KeepEssence; the credential is never shown), then the name, the address and "disconnect".
    Nothing the user saved is shown here or anywhere in this extension. A save that ended without
    being saved has a line here, with the title and the address of its page, until "Got it" is
-   pressed on it (extension#31). */
+   pressed on it (extension#31), for seven days at the most (extension#73). */
 import * as api from './lib/api.ts';
 import { howLines } from './lib/how.ts';
 import { deviceName, serverOrigin } from './lib/items.ts';
 import { closed, langOf, withReason } from './lib/messages.ts';
-import { lineShows } from './lib/notsaved.ts';
+import { keptAt, lineShows } from './lib/notsaved.ts';
 import { verdict, waitsForCore } from './lib/queue.ts';
 import { DEFAULT_SERVER, mayReach, originPattern, read, remove, serverAddress, write } from './lib/store.ts';
 import type { DeviceCode, NotSaved } from './lib/types.ts';
@@ -206,7 +206,9 @@ let listed: string | null = null; // the lines this page shows now; the list is 
     extension#71: the sentence that counts the lines is the card's heading. Under it one small line says what to do
     next: to open a title, go back to that page and save it again, then press the button. Opening a title is only
     possible on a line that is a link, so when no line is one the small line is the shorter sentence that leaves
-    that part out. Which of the two it is, is decided here every time the lines change, as the list is. */
+    that part out. Which of the two it is, is decided here every time the lines change, as the list is.
+    extension#73: a line without a title shows its address up to the "?", and its link still goes to the whole
+    address (`lineShows`). */
 function notSaved(lines: NotSaved[]): void {
   const now = JSON.stringify(lines.map((l) => [l.key, l.title, l.url]));
   if (now === listed) return;
@@ -316,7 +318,14 @@ async function init(): Promise<void> {
   const stored = await read('credential', 'device', 'deviceName', 'queue', 'notSaved');
   const address = $<HTMLInputElement>('server');
   if (document.activeElement !== address) address.value = server;
-  notSaved(stored.notSaved ?? []); // whatever the connection is: connected or not, the address allowed or not
+  /* extension#73. The lines are shown as they are to be kept now (lib/notsaved.ts, `keptAt`): a line that has been
+     there seven days is not shown, and no address is shown or linked with a `user:password@` part. When what is
+     stored is not that, the worker is asked to make it so (it is the only one that writes the lines); the page
+     then follows what is stored, as everywhere else. */
+  const kept = stored.notSaved ?? [];
+  const lines = keptAt(kept, Date.now());
+  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});
+  notSaved(lines); // whatever the connection is: connected or not, the address allowed or not
   const waiting = stored.queue?.length ?? 0;
   /* extension#39. Not connected, and something waits: a press before connecting put it in the queue and opened this
      page. It is said at the top of the card, under its title, in the size of the body, so that it is what a person
@@ -387,6 +396,14 @@ async function init(): Promise<void> {
 /* the stored state is the truth: connected, revoked, queued — the page follows it */
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes || 'notSaved' in changes)) void init();
+});
+
+/* extension#73. When this page is shown again (its tab, or its window, was not in front), it looks as it does when
+   it is opened: a line that has been there seven days in the meantime is not shown any more, and the worker is asked
+   to take it out of what is stored (`init`). There is no timer: a page that is in front without a break is looked
+   at again when something stored changes. */
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void init();
 });
 
 void (async () => {

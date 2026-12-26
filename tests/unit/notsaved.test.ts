@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { leavesLine, lineOf, lineShows, NOT_SAVED_MAX, withLine, withoutLine } from '../../src/lib/notsaved.ts';
+import { keptAt, leavesLine, lineOf, lineShows, NOT_SAVED_MAX, NOT_SAVED_MS, withLine, withoutLine } from '../../src/lib/notsaved.ts';
 import { QUEUE_MAX_ITEMS, type Ended } from '../../src/lib/queue.ts';
 import type { NotSaved, PendingSave, SaveRequest } from '../../src/lib/types.ts';
 
@@ -68,6 +68,17 @@ test('the lines stay in the order the saves ended, one for each save, and a hund
   assert.deepEqual([many[0]?.key, many.at(-1)?.key], ['k2', `k${NOT_SAVED_MAX + 1}`], 'the two oldest went, the newest is last');
 });
 
+/* Asked for on extension#73 (its comment 8094467643; from the look at extension PR #77 after it was merged, comment
+   8094438393 there). A line with neither a title nor an address counts toward the hundred as every other line
+   does. No case held that: with `withLine` leaving such lines out of the count, nothing was red. */
+test('a line with neither a title nor an address counts toward the hundred lines as every other line does: of 102 such lines 100 are left, and the two oldest are gone (the limit: extension#31; such a line: extension#69)', () => {
+  let many: NotSaved[] = [];
+  for (let i = 0; i < NOT_SAVED_MAX + 2; i++) many = withLine(many, { key: `n${i}`, at: NOW + i });
+  assert.equal(many.length, NOT_SAVED_MAX);
+  assert.deepEqual(many.map((l) => l.key), Array.from({ length: NOT_SAVED_MAX }, (_, i) => `n${i + 2}`), 'the two oldest went, the others are in their order, the newest is last');
+  assert.ok(many.every((l) => !('title' in l) && !('url' in l)), 'each of them a line with neither');
+});
+
 test('"Got it" takes one line away, the one of its key, and leaves the others where they were (extension#31)', () => {
   const lines = [line('a'), line('b'), line('c')];
   assert.deepEqual(withoutLine(lines, 'b').map((l) => l.key), ['a', 'c']);
@@ -76,9 +87,11 @@ test('"Got it" takes one line away, the one of its key, and leaves the others wh
   assert.deepEqual(lines.map((l) => l.key), ['a', 'b', 'c'], 'the list handed in is not changed');
 });
 
-test('what a line shows: the title, as a link to the page; the address itself when there is no title; a title without an address is not a link (extension#31)', () => {
+test('what a line shows: the title, as a link to the page; when there is no title the address, since extension#73 up to its "?" (before: the whole address); a title without an address is not a link (extension#31)', () => {
   assert.deepEqual(lineShows(line('a')), { text: 'Made-up a', href: 'https://made-up.invalid/a' });
-  assert.deepEqual(lineShows({ key: 'b', url: 'https://made-up.invalid/b?x=1#y', at: NOW }), { text: 'https://made-up.invalid/b?x=1#y', href: 'https://made-up.invalid/b?x=1#y' }, 'the whole address, not its host');
+  /* extension#73: a line without a title shows its address up to the "?"; its link goes to the whole address, as
+     before. Before, the line showed the whole address. */
+  assert.deepEqual(lineShows({ key: 'b', url: 'https://made-up.invalid/b?x=1#y', at: NOW }), { text: 'https://made-up.invalid/b', href: 'https://made-up.invalid/b?x=1#y' }, 'the address up to its "?", not only its host; the link goes to the whole address');
   assert.deepEqual(lineShows({ key: 'c', title: 'A made-up file', at: NOW }), { text: 'A made-up file', href: null });
   /* whatever is stored: only a web address is ever made a link */
   for (const url of ['javascript:alert(1)', 'file:///made-up', 'chrome://settings/', 'data:text/html,x']) assert.deepEqual(lineShows({ key: 'd', title: 'A made-up title', url, at: NOW }), { text: 'A made-up title', href: null }, url);
@@ -193,11 +206,14 @@ test('README.md says what a "!" that stays on the button means and where to look
   assert.ok(!/stays on the button/.test(text));
 });
 
-test('README.md says what the extension keeps in the browser: the `storage` row of the table, whole, now with the title and the address of the saves that were not saved (extension#31)', () => {
+test('README.md says what the extension keeps in the browser: the `storage` row of the table, whole, now with the title and the address of the saves that were not saved (extension#31); the half-sentence in brackets says that they are kept seven days at the most (extension#73)', () => {
   const text = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
   /* the user-experience review's words for the row (extension#31 comment 8086481102), put here by program from that
-     comment: what the row said before, and a clause at its end */
-  const keeps = '存 KeepEssence 地址、这个浏览器的名称和凭据、从核心取来的共用规则、排着队的条目，以及没存进去的那几条的标题和地址（你点了「知道了」就删）';
+     comment: what the row said before, and a clause at its end.
+     extension#73: the half-sentence in brackets is the one in the body of extension#73 (the same bytes in its comment
+     8088568224), put here by program from that body. Before, it ended with the Chinese for "deleted when you press
+     Got it" and said nothing of the seven days. */
+  const keeps = '存 KeepEssence 地址、这个浏览器的名称和凭据、从核心取来的共用规则、排着队的条目，以及没存进去的那几条的标题和地址（你点了「知道了」就删，最多留 7 天）';
   assert.ok(text.includes(`\n| \`storage\` | ${keeps} |\n`), 'the row, whole');
   assert.equal(text.split('| `storage` |').length - 1, 1, 'one row for it');
   /* and it is what is kept: the list this row names is the one thing this ticket added to what is stored */
@@ -374,4 +390,255 @@ test('a line that is cut gets the browser\'s own tooltip, and it says the line\'
   assert.ok(!/addEventListener\('(resize|mouse|pointer)/.test(options), 'not by listening to the window or to the pointer');
   /* nothing about it in the document */
   assert.ok(!/\btitle=/.test(read('options.html').replace(/<title[^>]*>/, '')), 'no tooltip is written in the document');
+});
+
+/* ---------------------------------------------------------------- extension#73 */
+
+/* extension#73. Of the lines of saves that were not saved: the `user:password@` part of an address is not kept; a
+   line stays seven days at the most and then goes by itself; a line without a title shows its address up to the
+   "?", and its link still goes to the whole address. Here: the library, exactly at its edges, and the places in the
+   worker and in the page that hold the rule together. That the stored lines are cleaned at each of those places,
+   that the "!" goes with the last line, and what the page shows, is in tests/e2e/not-saved-kept.test.mjs.
+   Made-up names and words on example.com only. */
+const DAY = 24 * 60 * 60 * 1000;
+/** the address a save came with, and the address its line keeps */
+const WITHOUT_THE_PART: [what: string, came: string, kept: string][] = [
+  ['a name and a word', 'https://someone:made-up-word@example.com/reset?step=2&from=made-up#part-3', 'https://example.com/reset?step=2&from=made-up#part-3'],
+  ['a name only', 'https://someone@example.com/reset?step=2#part-3', 'https://example.com/reset?step=2#part-3'],
+  ['a word only', 'https://:made-up-word@example.com/reset', 'https://example.com/reset'],
+  ['nothing before the "@"', 'https://@example.com/reset', 'https://example.com/reset'],
+  ['an "@" inside the part', 'https://some@one:made@up@example.com/reset?a=b', 'https://example.com/reset?a=b'],
+  ['signs written with "%" in the part', 'https://some%40one:made%3Aup@example.com/reset', 'https://example.com/reset'],
+  ['a port', 'http://someone:made-up-word@example.com:8080/reset?a=b#c', 'http://example.com:8080/reset?a=b#c'],
+  ['a host in brackets', 'https://someone:made-up-word@[2001:db8::1]:8443/reset?a=b', 'https://[2001:db8::1]:8443/reset?a=b'],
+  ['no path', 'https://someone:made-up-word@example.com', 'https://example.com'],
+  ['no path, a query string', 'https://someone:made-up-word@example.com?a=b', 'https://example.com?a=b'],
+  ['no path, something after "#"', 'https://someone:made-up-word@example.com#c', 'https://example.com#c'],
+  ['capital letters', 'HTTPS://Someone:Made-Up-Word@EXAMPLE.com/Reset?A=b', 'HTTPS://EXAMPLE.com/Reset?A=b'],
+  ['an "@" later in the address too', 'https://someone:made-up-word@example.com/a@b?to=someone@example.com#x@y', 'https://example.com/a@b?to=someone@example.com#x@y'],
+  ['more slashes than two', 'https:///someone:made-up-word@example.com/reset', 'https:///example.com/reset'],
+  ['a backslash where the path begins', 'https://someone:made-up-word@example.com\\reset?a=b', 'https://example.com\\reset?a=b'],
+];
+/** addresses that have no such part: they are kept exactly as they came */
+const AS_IT_CAME = [
+  'https://example.com/reset?step=2&from=made-up#part-3',
+  'https://example.com/a@b',
+  'https://example.com/reset?to=someone@example.com',
+  'https://example.com/reset#someone:made-up-word@part',
+  'http://example.com/reset?next=https://someone:made-up-word@example.com/x',
+  'https://example.com/?a=1&b=%20%E4%BD%A0+x#%E5%A5%BD',
+  'https://example.com/a/../b/./c//d?x=1&x=1#',
+  'https://EXAMPLE.com:443/Reset?',
+  'https://example.com/你好?q=你好#你好',
+  'https://example.com',
+];
+const keptOf = (url: string) => lineOf(refused(save('k', { kind: 'link', url, entry: 'context-menu' })), NOW)?.url;
+/** what follows the path: from the first "?" or "#" on ('' when there is neither) */
+const afterThePath = (url: string) => (url.search(/[?#]/) < 0 ? '' : url.slice(url.search(/[?#]/)));
+
+test('before a line is kept, the `user:password@` part of its address is taken out, and nothing else of the address is touched: the query string and what follows "#" are byte for byte what came in; an address without such a part is kept as it came (extension#73)', () => {
+  for (const [what, came, kept] of WITHOUT_THE_PART) {
+    const got = keptOf(came);
+    assert.equal(got, kept, what);
+    if (got === undefined) continue;
+    /* the query string and what follows "#": the bytes that came in */
+    assert.equal(Buffer.from(afterThePath(got)).toString('hex'), Buffer.from(afterThePath(came)).toString('hex'), `${what}: what follows the path`);
+    /* one piece is taken out, it ends with the "@", and it holds none of the signs that end that part of an address;
+       every other character is where it was */
+    const first = [...came].findIndex((c, i) => c !== got[i]);
+    const piece = came.slice(first, first + came.length - got.length);
+    assert.equal(came.slice(0, first) + came.slice(first + piece.length), got, `${what}: one piece taken out, the rest as it came`);
+    assert.ok(piece.endsWith('@') && !/[/?#\\]/.test(piece), `${what}: the piece is ${JSON.stringify(piece)}`);
+    /* read as a browser reads an address (not how the library does it): what is kept has no name and no word, and
+       it is the address that came in without them */
+    const [read, wanted] = [new URL(got), new URL(came)];
+    wanted.username = '';
+    wanted.password = '';
+    assert.deepEqual([read.username, read.password], ['', ''], `${what}: neither a name nor a word is left`);
+    assert.equal(read.href, wanted.href, `${what}: it opens what the address that came in opens`);
+    /* with a title the same address is kept */
+    assert.deepEqual(lineOf(givenUp(save('t', { kind: 'link', url: came, title: 'A made-up page', entry: 'toolbar' })), NOW), { key: 't', title: 'A made-up page', url: kept, at: NOW }, what);
+  }
+  for (const url of AS_IT_CAME) {
+    assert.equal(keptOf(url), url, `as it came: ${url}`);
+    assert.deepEqual([new URL(url).username, new URL(url).password], ['', '']);
+  }
+  /* what is not a web address is not kept at all, as before, with such a part or without */
+  for (const url of ['ftp://someone:made-up-word@example.com/reset', 'file:///made-up/notes.txt', 'someone:made-up-word@example.com/reset']) assert.equal(keptOf(url), undefined, url);
+  /* the one place: the library takes the part out where a line is made and where the kept lines are read */
+  const lib = read('lib/notsaved.ts');
+  assert.ok(lib.includes('  const url = web(request.url) ? bare(request.url) : undefined;\n'), 'where a line is made');
+  assert.ok(lib.includes('      const url = web(line.url) ? bare(line.url) : line.url;\n'), 'where the kept lines are read');
+  assert.equal(lib.split('bare(').length - 1, 2, 'in those two places');
+  assert.ok(!/new URL|Date\.now|new Date/.test(lib), 'the address is not read apart and put together again, and the library has no clock of its own');
+});
+
+test('a line stays seven days at the most: one that has been there the full seven days is gone, one that is a millisecond short of them is still there; the others are the same records in the same order, and a list in which nothing has to change is the same list (extension#73)', () => {
+  assert.equal(NOT_SAVED_MS, 7 * DAY);
+  assert.equal(NOT_SAVED_MS, 604_800_000);
+  const lines: NotSaved[] = [line('long-ago', { at: NOW - 30 * DAY }), line('full', { at: NOW - NOT_SAVED_MS }), line('short', { at: NOW - NOT_SAVED_MS + 1 }), { key: 'bare', at: NOW - 3 * DAY }, line('new', { at: NOW })];
+  const before = JSON.stringify(lines);
+  const kept = keptAt(lines, NOW);
+  assert.deepEqual(kept.map((l) => l.key), ['short', 'bare', 'new'], 'the full seven days: gone; a millisecond short: still there');
+  assert.ok(kept[0] === lines[2] && kept[1] === lines[3] && kept[2] === lines[4], 'the lines that stay are the records they were');
+  assert.equal(JSON.stringify(lines), before, 'the list handed in is not changed');
+  /* a millisecond later the one that was short is gone too; the others go each at its own time */
+  assert.deepEqual(keptAt(lines, NOW + 1).map((l) => l.key), ['bare', 'new']);
+  assert.deepEqual(keptAt(lines, NOW + 4 * DAY - 1).map((l) => l.key), ['bare', 'new']);
+  assert.deepEqual(keptAt(lines, NOW + 4 * DAY).map((l) => l.key), ['new']);
+  assert.deepEqual(keptAt(lines, NOW + NOT_SAVED_MS - 1).map((l) => l.key), ['new']);
+  assert.deepEqual(keptAt(lines, NOW + NOT_SAVED_MS), [], 'the last one gone: no line is left');
+  /* nothing to change: the same list, so that the caller writes nothing */
+  const fine = [line('a', { at: NOW - NOT_SAVED_MS + 1 }), { key: 'b', at: NOW - DAY }, line('c', { at: NOW })];
+  assert.equal(keptAt(fine, NOW), fine);
+  const none: NotSaved[] = [];
+  assert.equal(keptAt(none, NOW), none);
+  /* the hundred: a full list of lines that are not seven days old is the same list, and one more line still makes
+     the oldest go (as before) */
+  let many: NotSaved[] = [];
+  for (let i = 0; i < NOT_SAVED_MAX; i++) many = withLine(many, line(`k${i}`, { at: NOW - i }));
+  assert.equal(keptAt(many, NOW), many);
+  const more = withLine(keptAt(many, NOW), line('one-more'));
+  assert.deepEqual([more.length, more[0]?.key, more.at(-1)?.key], [NOT_SAVED_MAX, 'k1', 'one-more']);
+  /* how long is said in one place */
+  const lib = read('lib/notsaved.ts');
+  assert.ok(lib.includes('export const NOT_SAVED_MS = 7 * 24 * 60 * 60 * 1000;\n'));
+  assert.ok(lib.includes('    .filter((line) => now - line.at < NOT_SAVED_MS);\n'), 'the full seven days are the edge: gone at them, there before them');
+  const elsewhere = ['background.ts', 'options.ts', 'lib/store.ts', 'lib/types.ts', 'lib/queue.ts'].map((path) => read(path)).join('\n');
+  assert.ok(!/NOT_SAVED_MS|7 \* 24|\b168\b|604[_]?800[_]?000/.test(elsewhere), 'no other place counts the days');
+});
+
+test('a line that was kept with a `user:password@` part (a line from before the part was taken out) is without it when the lines are read; its query string, what follows "#", its title, its key and its time are what they were (extension#73)', () => {
+  for (const [what, came, kept] of WITHOUT_THE_PART) {
+    const old: NotSaved[] = [line('a', { at: NOW - DAY }), { key: 'old', title: 'A made-up page', url: came, at: NOW - 2 * DAY }, { key: 'old-untitled', url: came, at: NOW - 3 * DAY }];
+    const before = JSON.stringify(old);
+    const got = keptAt(old, NOW);
+    assert.deepEqual(got, [old[0], { key: 'old', title: 'A made-up page', url: kept, at: NOW - 2 * DAY }, { key: 'old-untitled', url: kept, at: NOW - 3 * DAY }], what);
+    assert.equal(got[0], old[0], 'a line that has no such part is the record it was');
+    assert.deepEqual(got.map((l) => Object.keys(l).join()), ['key,title,url,at', 'key,title,url,at', 'key,url,at'], 'no key is added to a record and none is lost');
+    assert.equal(JSON.stringify(old), before, 'the list handed in is not changed');
+    /* read once more: nothing is left to change */
+    assert.equal(keptAt(got, NOW), got);
+  }
+  /* what is not a web address was never made a link and is left as it is; a line without an address stays without */
+  const odd: NotSaved[] = [{ key: 'file', title: 'A made-up file', url: 'file:///made-up/notes.txt', at: NOW }, { key: 'none', at: NOW }];
+  assert.equal(keptAt(odd, NOW), odd);
+});
+
+test('a kept line whose time cannot be counted from (it is not a number, or it is later than now) is counted from the moment it is read and has that moment as its time: it is not taken away at once and not kept without an end; the other lines keep their own time (extension#73, its comment 8094122555)', () => {
+  const good = line('good', { at: NOW - 3 * DAY });
+  const cases: [what: string, at: unknown][] = [
+    ['not a number: nothing', undefined],
+    ['not a number: null', null],
+    ['not a number: NaN', Number.NaN],
+    ['not a number: a date written out', '2026-12-01T00:00:00Z'],
+    ['not a number: digits in a string', String(NOW - DAY)],
+    ['not a number: Infinity', Number.POSITIVE_INFINITY],
+    ['later than now: by a millisecond', NOW + 1],
+    ['later than now: by a year', NOW + 365 * DAY],
+  ];
+  for (const [what, at] of cases) {
+    const odd = { key: 'odd', title: 'A made-up page', url: 'https://example.com/reset?a=b', at } as NotSaved;
+    const got = keptAt([odd, good], NOW);
+    /* not taken away at once: it is there, with the moment of the read as its time, and otherwise as it was */
+    assert.deepEqual(got[0], { key: 'odd', title: 'A made-up page', url: 'https://example.com/reset?a=b', at: NOW }, what);
+    /* the other line keeps its own time: it is the record it was */
+    assert.equal(got[1], good, `${what}: the other line`);
+    assert.equal(got.length, 2);
+    /* read again later: nothing more is changed about its time */
+    assert.equal(keptAt(got, NOW + DAY), got, `${what}: counted from the read, once`);
+    /* a millisecond short of seven days after the read it is still there; at the full seven days it is gone */
+    assert.deepEqual(keptAt(got, NOW + NOT_SAVED_MS - 1).map((l) => l.key), ['odd'], `${what}: still there just short of seven days after the read`);
+    assert.deepEqual(keptAt(got, NOW + NOT_SAVED_MS), [], `${what}: gone at the full seven days after the read`);
+    /* and the other line went at its own time, four days after the read, while this one stayed */
+    assert.deepEqual(keptAt(got, NOW + 4 * DAY - 1).map((l) => l.key), ['odd', 'good']);
+    assert.deepEqual(keptAt(got, NOW + 4 * DAY).map((l) => l.key), ['odd']);
+  }
+  /* a time that can be counted from is left alone, however long ago it is: now itself, and the first moment there is */
+  const fine = [line('now', { at: NOW })];
+  assert.equal(keptAt(fine, NOW), fine);
+  assert.deepEqual(keptAt([line('first', { at: 0 }), line('before', { at: -1 })], NOW), [], 'a time long ago is a time: such a line has been there seven days');
+  assert.ok(read('lib/notsaved.ts').includes('      const at = Number.isFinite(line.at) && line.at <= now ? line.at : now;\n'));
+});
+
+test('a line without a title shows its address up to the "?": the scheme, the host and the path, without the query string and without what follows "#", and nothing in their place; its link goes to the whole address that is kept; a line with a title is as it was (extension#73)', () => {
+  const shownOf: [url: string, text: string][] = [
+    ['https://example.com/reset?step=2&from=made-up#part-3', 'https://example.com/reset'],
+    ['https://example.com/reset?step=2', 'https://example.com/reset'],
+    ['https://example.com/reset#part-3', 'https://example.com/reset'],
+    ['https://example.com/reset#part-3?not-a-query', 'https://example.com/reset'],
+    ['https://example.com/reset?a=b?c=d#e#f', 'https://example.com/reset'],
+    ['https://example.com/reset?', 'https://example.com/reset'],
+    ['https://example.com/reset#', 'https://example.com/reset'],
+    ['https://example.com/?a=b', 'https://example.com/'],
+    ['https://example.com?a=b', 'https://example.com'],
+    ['http://example.com:8080/a%20b/c;d=e/你好?f=g', 'http://example.com:8080/a%20b/c;d=e/你好'],
+    ['https://example.com/reset?a=b\nc#d\ne', 'https://example.com/reset'],
+    /* nothing follows the path: the whole address, as before */
+    ['https://example.com/reset', 'https://example.com/reset'],
+    ['https://example.com/a/b/c.html', 'https://example.com/a/b/c.html'],
+    ['https://example.com', 'https://example.com'],
+  ];
+  for (const [url, text] of shownOf) {
+    const shows = lineShows({ key: 'k', url, at: NOW });
+    assert.deepEqual(shows, { text, href: url }, url);
+    assert.ok(!/[?#…]/.test(shows.text) && url.startsWith(shows.text), `${url}: the beginning of the address, and no sign in place of the rest`);
+    assert.equal(Buffer.from(shows.href ?? '').toString('hex'), Buffer.from(url).toString('hex'), `${url}: the link goes to the whole address`);
+    /* a title of blanks is no title */
+    assert.deepEqual(lineShows({ key: 'k', title: '  ', url, at: NOW }), { text, href: url });
+    /* with a title: the title, and the whole address to go to, as before */
+    assert.deepEqual(lineShows({ key: 'k', title: 'A made-up page', url, at: NOW }), { text: 'A made-up page', href: url }, `${url}: with a title`);
+  }
+  /* the ticket's example */
+  assert.equal(lineShows({ key: 'k', url: 'https://example.com/reset?step=2&from=made-up#part-3', at: NOW }).text, 'https://example.com/reset');
+  /* a title that has a "?" or a "#" in it is shown whole: only an address is cut */
+  assert.equal(lineShows({ key: 'k', title: 'A made-up page? #3', url: 'https://example.com/reset?a=b', at: NOW }).text, 'A made-up page? #3');
+  /* a line as it is kept from a save: without the part, and shown up to the "?" */
+  const kept = lineOf(refused(save('k', { kind: 'link', url: 'https://someone:made-up-word@example.com/reset?step=2#part-3', entry: 'context-menu' })), NOW);
+  assert.deepEqual(kept && lineShows(kept), { text: 'https://example.com/reset', href: 'https://example.com/reset?step=2#part-3' });
+  assert.ok(read('lib/notsaved.ts').includes("  return { text: (line.title ?? '').trim() || (href ?? '').replace(/[?#][\\s\\S]*$/, ''), href };\n"));
+});
+
+test('the worker: whenever it reads the lines it reads them as they are to be kept now and writes that; the lines that have been there seven days are taken out when the worker starts, when the browser starts, when the extension is installed or updated, and when the options page asks; nothing is said about it and there is no timer for it (extension#73, its comment 8088636606)', () => {
+  const background = read('background.ts');
+  /* one place reads the lines for a change, and it reads them through the library with the worker's clock */
+  const withLines = background.slice(background.indexOf('function withLines('), background.indexOf('const tidy = '));
+  assert.ok(withLines.includes("    const { notSaved = [] } = await read('notSaved');\n    const out = change(keptAt(notSaved, Date.now()));\n    if (out !== notSaved) await write({ notSaved: out });\n"), 'read as they are to be kept now; written when that is not what is stored');
+  assert.equal(background.split('keptAt(').length - 1, 1, 'in that one place');
+  /* taking them out changes nothing else, and is all that is done */
+  assert.ok(background.includes('\nconst tidy = (): Promise<void> => withLines((kept) => kept).catch(() => {});\n'));
+  const quiet = background.slice(background.indexOf('function withLines('), background.indexOf('/** A queued save ended without being saved: never quietly.'));
+  assert.ok(quiet.includes('const tidy = ') && !/\bsay\(|\btell\(|elsewhere\(|toast\(|notifications|setBadge|setTimeout|setInterval/.test(quiet), 'nothing is said, no mark of its own, no notification, no timer');
+  /* where: the worker's start, before the mark is looked at for the first time */
+  const start = background.indexOf('\nvoid tidy();\n');
+  assert.ok(start > 0 && start < background.indexOf("chrome.storage.onChanged.addListener((changes, area) => {\n  if (area === 'local' && 'notSaved' in changes) void standing();\n});\nvoid standing();\n"), 'when the worker starts');
+  /* the mark waits for a change of the lines that is under way, and counts what is stored after it */
+  const standing = background.slice(background.indexOf('async function standing()'), background.indexOf('async function toast('));
+  assert.ok(standing.includes("async function standing(): Promise<void> {\n  await lines;\n  const { notSaved = [] } = await read('notSaved');\n"), 'the mark is looked at after the lines were taken out');
+  /* the browser's start, and an installation or an update */
+  assert.ok(background.includes('chrome.runtime.onStartup.addListener(() => {\n  void menus();\n  void tidy();'), 'when the browser starts');
+  assert.ok(background.includes('chrome.runtime.onInstalled.addListener((details) => {\n  void menus();\n  void tidy();'), 'when the extension is installed or updated');
+  /* the options page read a line that is to go */
+  assert.ok(background.includes("  } else if (m?.type === 'ke-tidy') void tidy();"), 'when the options page asks');
+  assert.equal(background.split('void tidy();').length - 1, 4, 'those four places');
+  /* every other change of the lines goes through the same reading: a line added, a line taken away */
+  assert.equal(background.split('withLines(').length - 1, 4, 'declared, and called for a line added, a line taken away, and the lines taken out');
+  /* no permission to be woken is asked for, and nothing waits seven days */
+  assert.ok(!/alarms/.test(background) && !/alarms/.test(read('manifest.json')));
+});
+
+test('the options page: it shows the lines as they are to be kept now, asks the worker to take out what is not to be kept (it never writes the lines itself), and looks again, the same way, when it is shown again (extension#73)', () => {
+  const options = read('options.ts');
+  assert.ok(options.includes("  const kept = stored.notSaved ?? [];\n  const lines = keptAt(kept, Date.now());\n  if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});\n  notSaved(lines);"), 'read through the library with the page\'s clock; the worker is asked only when what is stored is not that');
+  assert.equal(options.split('keptAt(').length - 1, 1, 'in one place');
+  assert.equal(options.split('notSaved(').length - 1, 2, 'the lines are written in one function, called from that one place');
+  assert.equal(options.split("'ke-tidy'").length - 1, 1);
+  assert.ok(!/write\(\{[^}]*notSaved/.test(options), 'the page never writes the lines itself');
+  /* shown again: what is done when the page is opened, by the same function; no second copy of the rule */
+  assert.ok(options.includes("\ndocument.addEventListener('visibilitychange', () => {\n  if (document.visibilityState === 'visible') void init();\n});\n"));
+  assert.equal(options.split('visibilitychange').length - 1, 2, 'one listener for it, beside the one that was there (it asks the core at once about a short code, and does nothing to the lines)');
+  assert.ok(options.includes("document.addEventListener('visibilitychange', () => !document.hidden && nudge?.());\n"), 'which is as it was');
+  assert.ok(!/setInterval|alarms|NOT_SAVED_MS/.test(options), 'no timer, and the page does not count the days itself');
+  /* what a line shows is still asked of the library, in the one place it was */
+  assert.equal(options.split('lineShows(').length - 1, 2, 'for the small line and for the list, as before');
 });

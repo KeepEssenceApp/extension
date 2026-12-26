@@ -90,3 +90,15 @@
 - **浏览器自带的小提示拍不进页面截图。** 在 Playwright 的 Chromium 里把指针停在被截的那一行 2.5 秒，页面截图和不放指针的那张逐字节相同（试过一次）。证据只能给 `title` 属性的读数，别再花时间试。
 - **`title` 和名字相同的链接，Chromium 的无障碍树里没有多出一份描述**（`role: link`，`name` 是那行字，`description` 空）；「知道了」按钮的描述仍然是那一行的字（`aria-describedby`），有没有 `title` 都一样。第 2、12 条用例读的是调试协议给的无障碍树。
 - **小字有两句，看「有没有一行是链接」。** 有一行能点开（`lineShows(line).href` 不是空）用 `opt_not_saved_next`（「点开标题回到那一页，再存一次。…」），一行链接都没有时没有标题可点，用 `opt_not_saved_next_nolink`。和列表在同一处、每次行变了都重新定，最后一行链接被「知道了」清掉就换成短的那句。
+
+## 「没存进去」的行：地址里的「用户:口令@」不留、最多留 7 天、没标题的行只显示到问号前（extension#73）
+
+- **去掉「用户:口令@」是在地址的文本上做一次替换，不经过 `new URL`。** （`src/lib/notsaved.ts` 的 `bare()`）拿掉的是协议后面那两道斜杠之后、第一个 `/`、`?`、`#`（或 `\`，浏览器在那里把它当 `/`）之前、最后一个 `@` 连同它前面的那一段；别的字符一个不动，顺序不变，问号后面和 `#` 后面逐字节是进来时的样子。`new URL(...).href` 会顺手改别的（主机名变小写、算掉路径里的 `.` 和 `..`、没有路径时补一个 `/`），所以不用它「拆开再拼回去」。单元用例只拿 `new URL` 当对照：留下的地址交给它解析，用户名和口令都是空的，整个地址和「进来的地址去掉这两样」解析出来的一样。
+- **没有定时器，也没有 `alarms` 权限。** 满 7 天的行在这些时候从存储里拿掉：worker 每次启动（顶层的 `void tidy()`）、`onStartup`、`onInstalled`、每次改这些行（又一条没存进去、点了「知道了」，都走 `withLines`）、选项页读到有一行该走了（页面发 `ke-tidy`，写的仍然只有 worker）、选项页重新被显示（`visibilitychange` 变成 `visible` 时走和打开时同一个 `init()`）。「7 天」只写在一处：`NOT_SAVED_MS`。谁读这些行都经过 `keptAt(lines, now)`：满 7 天整就走，差 1 毫秒还在；什么都不用改时它把原来那个数组原样还回来，调用的一方据此不写存储。
+- **「!」跟着存储走，不另外管。** 最后一行到期被拿掉，就是一次把 `notSaved` 写成空，`storage.onChanged` 里的 `standing()` 把「!」去掉。`standing()` 开头先等正在进行的那次改行（`await lines`）：worker 刚启动时先排上 `tidy()` 再看「!」，不会按还没清过的行把「!」放回去。这一句只有单元用例按源码的字守着，浏览器用例造不出那个先后。
+- **选项页开着的时候，存储里它关心的键一变（队列也算）它就重读这些行。** 所以「又一条没存进去时顺手拿掉到期的行」要在选项页关着的时候测；开着的话先动手的是页面那一次读（它请 worker 清理），写会分成两次。
+- **用例里的时钟：不真等。** 把 worker 和选项页里的 `Date.now` 换成返回用例给的时间（扩展算这 7 天只读它）；新开的选项页用 `addInitScript` 在它自己的脚本之前换好。worker 重启后换掉的 `Date.now` 就没了，所以「worker 启动」那一步不用假时钟，而是把行的时间写成从真实时间往回数 7 天。
+- **`chrome.runtime.onStartup.dispatch()` 和 `chrome.runtime.onInstalled.dispatch({ reason: 'update', previousVersion: … })` 在 worker 里能叫到登记过的监听器**（Playwright 的 Chromium 159，量过）。用例用它们代替真的重启浏览器、真的覆盖安装。
+- **被调试协议关掉（`Target.closeTarget`）的 worker，对它的 `evaluate` 可能永远不回。** 头一次跑时一条用例因此卡满了 120 秒。现在问 worker「还在吗」限时 1.5 秒，关掉之后先等 0.5 秒再看。
+- **扩展里不是选项页的页面（`chrome-extension://<id>/manifest.json`）也能读存储、读「!」、发消息叫醒 worker。** 用例在选项页关着、worker 停着的时候用它看结果：从它读不会叫醒 worker，也不会让谁去读这些行。
+- **无头 Chromium 里页面的可见性不会变。** 量过：另开一个标签页放到前面、`Target.activateTarget`、`Page.setWebLifecycleState` 设成 `frozen`、用 `Browser.setWindowBounds` 把窗口最小化，`document.visibilityState` 都一直是 `visible`，`visibilitychange` 一次也没发。所以「选项页重新被显示」那条用例是手工的：改掉 `document.visibilityState` 和 `document.hidden` 两个属性，再在 `document` 上发一个 `visibilitychange`。真浏览器里切标签页时发生的事，这条用例没有跑到。
