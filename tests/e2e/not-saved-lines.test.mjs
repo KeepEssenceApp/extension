@@ -1,0 +1,598 @@
+/* extension#31. A queued save that ended without being saved keeps a line on the options page until "Got it" is
+   pressed on it, and the button in the toolbar keeps the mark "!" as long as a line is left.
+
+   Before, such a save was said only where a page cannot show it: the mark "!" on the button, which left after five
+   seconds, and a system notification. A person who was not at the computer, or has notifications switched off, never
+   learnt that something was not saved.
+
+   In a real Chromium with the unpacked test build, against the fake core on this machine:
+
+     1  given up at the sixth 409: the line (the page's title, a link that opens the page in a new tab, the button),
+        the head that counts the lines, the mark past its old five seconds; "Got it" takes the line and the mark away
+     2  several, of both endings (given up; refused by the core when sent again), in the order they ended: a save
+        without a title shows its address, a title without an address is not a link, a save with neither leaves no
+        line; "Got it" takes away its own line only, and the mark stays until the last one is gone
+     3  a tab's own mark (a page that cannot be scripted) still shows for its five seconds and still goes: to nothing
+        when no line is left, to the button's "!" when one is
+     4  the lines and the mark outlive a disconnect, a revocation that the browser finds out, and a new connection,
+        as the queue does
+     5  changing the address drops the lines together with the queue, and the mark goes with them
+     6  the line of a queue that is sent by itself, with 1 and with several (the English wording of extension#31)
+     7  the worker started again, and the browser started again with the same profile: the mark is back as long as a
+        line is left, and the line is on the page
+     8  a save that ended with neither a title nor an address, by itself: no line, and its "!" leaves after its five
+        seconds, as it did before (the user-experience review, comment 8086175669: a "!" that stays must have a line
+        to show for it)
+
+   The words are the user-experience review's (extension#31 comment 7877061454; the English line of 6: extension#13
+   comment 7865428585), put here by program from those comments.
+
+   No system notification can be raised by this file: what the extension would hand to the browser's notifications
+   is noted instead of shown (`QUIET`, put in place again before every step in the worker). Made-up titles and
+   addresses only; nothing but 127.0.0.1 is talked to. */
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { createFakeCore } from '../../dev/fake-core.mjs';
+import { launch, root, sleep, startBackend, startSite, until } from './helpers.mjs';
+
+const T = { timeout: 120000 };
+/* The settled words, by the language of the build; "$1" is where the number goes. */
+const WORDS = {
+  zh: { head: '有 $1 条没存进去：', seen: '知道了' },
+  en: { head: '$1 not saved:', seen: 'Got it' },
+};
+const QUEUED_BY_ITSELF = { zh: '有 $1 条排着队，会自动存入。', en: '$1 queued, to be saved automatically.' };
+/** how long a mark that says one sentence stays (src/background.ts, MARK_MS); before extension#31 the "!" of a save
+    that was given up left after it too */
+const MARK_MS = 5000;
+let backend, site, context, id, options, lang, profile;
+/** every other core a case started, until it is stopped: the file's own tidy-up stops what a case left behind */
+const others = new Set();
+/** one step of tidying up, by itself: a step that fails, or is not done after eight seconds, does not keep the next
+    from being done (the timer that counts them does not keep the process alive) */
+const quietly = (step) => Promise.race([Promise.resolve().then(step), new Promise((ok) => setTimeout(ok, 8000).unref())]).catch(() => {});
+
+/* ---------------------------------------------------------------- the browser and the core */
+
+/** the service worker that answers, woken if the browser put it to sleep */
+async function sw() {
+  await options.evaluate(() => chrome.runtime.sendMessage({ type: 'ke-ping' }).catch(() => {}));
+  return until('the service worker', async () => {
+    for (const w of context.serviceWorkers().filter((x) => x.url().includes(id))) if (await w.evaluate(() => true).catch(() => false)) return w;
+    return null;
+  });
+}
+/** Nothing reaches the desktop: what would be shown as a system notification is noted instead (kept where a worker
+    that starts again still finds it). */
+const QUIET = () => {
+  if (globalThis.keQuiet) return;
+  globalThis.keQuiet = true;
+  chrome.notifications.create = async (...args) => {
+    const message = args.find((a) => a && typeof a === 'object')?.message ?? '';
+    const { keWouldNotify = [] } = await chrome.storage.session.get('keWouldNotify');
+    await chrome.storage.session.set({ keWouldNotify: [...keWouldNotify, message] });
+    return 'not-shown';
+  };
+};
+const inWorker = async (fn, arg) => {
+  const worker = await sw();
+  await worker.evaluate(QUIET);
+  return worker.evaluate(fn, arg);
+};
+const wouldNotify = () => inWorker(async () => (await chrome.storage.session.get('keWouldNotify')).keWouldNotify ?? []);
+const word = (key, sub) => inWorker(([k, s]) => chrome.i18n.getMessage(k, s), [key, sub]);
+const stored = (key) => inWorker(async (k) => (await chrome.storage.local.get(k))[k], key);
+const view = () => options.locator('#connection').getAttribute('data-view');
+const code = async () => ((await options.locator('#code').textContent()) ?? '').trim();
+const wake = () => inWorker(() => void self.dispatchEvent(new Event('online'))); // the queue is looked at again
+const itemsWith = async (pred) => (await backend.items()).filter(pred);
+
+async function tabIdOf(page) {
+  await page.bringToFront();
+  return until('the active tab', () => inWorker(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id));
+}
+const pressOn = (tabId, as) => inWorker(([t, a]) => void globalThis.keTest.toolbar(t, a), [tabId, as]);
+
+async function start() {
+  ({ context, id } = await launch(join(root, 'dist-test'), profile));
+  options = await until('the options page', () => context.pages().find((p) => p.url().startsWith(`chrome-extension://${id}/options.html`)), 4000).catch(() => null);
+  if (!options) {
+    options = await context.newPage();
+    await options.goto(`chrome-extension://${id}/options.html`);
+  }
+  await options.waitForLoadState();
+}
+
+async function connect() {
+  if ((await view()) === 'connected') return;
+  await until('the connect view', async () => (await view()) === 'connect');
+  const fresh = await until('a short code', async () => (/^[A-Z0-9]{3,4}-[A-Z0-9]{3,4}$/.test(await code()) ? code() : null));
+  assert.equal((await backend.approve(fresh)).status, 200);
+  await until('the connected view', async () => (await view()) === 'connected', 30000);
+}
+
+/* ---------------------------------------------------------------- the mark, the lines, and saves that end */
+
+/** The mark on the button, for the whole button or as one tab shows it. Read from the options page (an extension's
+    page may ask too), so that reading it never wakes the worker. */
+const mark = (tabId) => options.evaluate((t) => chrome.action.getBadgeText(t == null ? {} : { tabId: t }), tabId ?? null);
+
+/** reads `what()` about every 50 ms for `ms`: [ms since `start`, value] each time the value changed */
+async function watch(what, ms, start = Date.now()) {
+  const changes = [];
+  let last;
+  while (Date.now() - start < ms) {
+    const v = await what();
+    if (v !== last) changes.push([Date.now() - start, v]);
+    last = v;
+    await sleep(50);
+  }
+  return changes;
+}
+const valuesOf = (changes) => changes.map(([, v]) => v);
+
+/** the card of the lines as the page shows it */
+const card = () =>
+  options.evaluate(() => {
+    const box = document.getElementById('not-saved');
+    const rows = [...document.querySelectorAll('#not-saved-list li')].map((li) => {
+      const name = li.firstElementChild;
+      return { text: name.textContent, link: name.tagName === 'A' ? name.getAttribute('href') : null, button: li.querySelector('button')?.textContent ?? null };
+    });
+    return { seen: box.checkVisibility(), head: document.getElementById('not-saved-line').textContent, rows };
+  });
+const head = (n) => WORDS[lang].head.replace('$1', String(n));
+const row = (text, link) => ({ text, link, button: WORDS[lang].seen });
+const lines = (...rows) => ({ seen: true, head: head(rows.length), rows });
+const NO_LINES = { seen: false, head: '', rows: [] };
+const shows = (what, wanted) => until(what, async () => JSON.stringify(await card()) === JSON.stringify(wanted), 10000).catch(async () => assert.deepEqual(await card(), wanted, what));
+const gotIt = (n) => options.locator('#not-saved-list li').nth(n).locator('button').click();
+
+/** a made-up save as it waits in the queue; the keys are this file's own */
+const madeUp = (name, request, more = {}) => ({ key: `made-up-31-${name}`, request, at: Date.now() - 600000, ...more });
+const waits = { busy: { times: 1, until: Date.now() + 600000 }, reached: true }; // answered 409 once: not sent again for its two minutes
+/** these saves are put in the queue, and the queue is looked at until none of them is left in it */
+async function goOut(entries) {
+  await inWorker((queue) => chrome.storage.local.set({ queue }), entries);
+  await until(
+    'the queue to be empty',
+    async () => {
+      await wake();
+      return ((await stored('queue')) ?? []).length === 0;
+    },
+    30000,
+  );
+}
+/** The save is given up: the ten minutes are not waited out; it is put where four more 409s, two minutes apart,
+    leave it (as tests/e2e/extension.test.mjs does), and the next answer is the sixth 409. */
+async function givenUp(entry) {
+  backend.fake.state.stillWorking = true;
+  try {
+    await goOut([{ ...entry, busy: { times: 5, until: Date.now() - 1 }, reached: true }]);
+  } finally {
+    backend.fake.state.stillWorking = false;
+  }
+}
+/** an asset the core has never heard of: it refuses a save that names it (404 `not_found`, its own answer) */
+const REFUSED = { asset_id: 'as_made_up_31' };
+
+/** every case starts from the same place: connected, nothing waiting, no line, no mark */
+async function fromTheStart() {
+  backend.fake.state.stillWorking = false;
+  backend.fake.state.inFront = null;
+  await until(
+    'nothing to wait and no line',
+    async () => {
+      await inWorker(() => chrome.storage.local.remove(['queue', 'notSaved']));
+      await sleep(400); // a look at the queue that was under way may have written it back
+      return ((await stored('queue')) ?? []).length === 0 && ((await stored('notSaved')) ?? []).length === 0;
+    },
+    20000,
+  );
+  await connect();
+  await until('no mark', async () => (await mark()) === '', 8000);
+  await shows('no card', NO_LINES);
+  await inWorker(() => chrome.storage.session.remove('keWouldNotify'));
+}
+
+before(async () => {
+  backend = await startBackend();
+  site = await startSite();
+  profile = mkdtempSync(join(tmpdir(), 'ke-ext31-'));
+  await start();
+  lang = await inWorker(() => chrome.i18n.getMessage('lang'));
+  console.log(`# backend: ${backend.name}; browser ${context.browser()?.version() ?? ''}; language ${lang}`);
+}, T);
+
+/* Everything this file started is ended here, each thing by itself and whatever the cases did: the browser, a second
+   core a case may have left, the site, the core, the profile. A core or a browser that is left behind keeps this
+   file's process from ending, and then a red case does not end the run. */
+after(async () => {
+  if (backend?.fake) backend.fake.state.stillWorking = false;
+  await quietly(() => context?.close());
+  for (const other of others) await quietly(() => other.stop());
+  await quietly(() => site?.close());
+  await quietly(() => backend?.close());
+  await quietly(() => profile && rmSync(profile, { recursive: true, force: true }));
+});
+
+/* ---------------------------------------------------------------- 1 */
+
+test('a queued save that is given up at the sixth 409 keeps a line on the options page: its title, a link to its page, "Got it"; the "!" on the button stays past its old five seconds; "Got it" takes the line and the mark away (extension#31)', T, async () => {
+  await fromTheStart();
+  const pageUrl = `${site.url}/held-31`;
+  const page = await context.newPage();
+  await page.goto(pageUrl);
+  const title = await page.title();
+  assert.ok(title && [...title].length <= 30, `a title a notification shows whole: ${title}`);
+  let key;
+  try {
+    /* pressed as a user presses it; the core still works on it */
+    backend.fake.state.stillWorking = true;
+    await pressOn(await tabIdOf(page));
+    const kept = await until('the save to wait', async () => ((await stored('queue')) ?? [])[0]);
+    key = kept.key;
+    assert.equal(kept.request.url, pageUrl);
+    assert.deepEqual([await mark(), await card()], ['', NO_LINES], 'while it waits: no mark, no line');
+
+    const started = Date.now();
+    const watched = MARK_MS + 2500;
+    const whole = watch(() => mark(), watched, started); // read from before it is given up until well past the five seconds
+    await until(
+      'the save to be given up',
+      async () => {
+        await inWorker(async (k) => {
+          const { queue = [] } = await chrome.storage.local.get('queue');
+          const e = queue.find((q) => q.key === k);
+          if (!e || (e.busy?.times === 5 && e.busy.until <= Date.now())) return;
+          e.busy = { times: 5, until: Date.now() };
+          await chrome.storage.local.set({ queue });
+        }, key);
+        await wake();
+        return ((await stored('queue')) ?? []).every((q) => q.key !== key);
+      },
+      30000,
+    );
+    /* the mark: there from now on, and still there well after the five seconds it had before */
+    const seen = await whole;
+    const on = seen.find(([, v]) => v === '!')?.[0];
+    const kept31 = await stored('notSaved');
+    const notified = await wouldNotify();
+    const shown = await card();
+    console.log(`# found, a queued save given up, interface ${lang}: the mark on the button ${JSON.stringify(seen)}, read until ${watched - on} ms after it came; the page ${JSON.stringify(shown)}; kept ${JSON.stringify(kept31.map((l) => Object.keys(l).sort()))}; handed to a notification ${JSON.stringify(notified)}`);
+    assert.deepEqual(valuesOf(seen), ['', '!'], 'the mark came and did not go');
+    assert.ok(watched - on > MARK_MS + 1000, `read for more than a second past the five seconds it had before: ${watched - on} ms`);
+    /* the line */
+    assert.deepEqual(shown, lines(row(title, pageUrl)));
+    assert.equal(shown.head, await word('opt_not_saved', '1'));
+    assert.equal(shown.rows[0].button, await word('opt_not_saved_seen'));
+    /* what is kept of it: what it is called and where it was pressed; nothing of what was to be saved */
+    assert.deepEqual(kept31.map((l) => [l.key, l.title, l.url, Object.keys(l).sort().join()]), [[key, title, pageUrl, 'at,key,title,url']]);
+    assert.ok(Date.now() - kept31[0].at < 60000);
+    /* said as before, too: the notification with this extension's own sentence, once */
+    assert.deepEqual(notified, [await word('gave_up_busy', title)]);
+    assert.equal((await itemsWith((i) => i.url === pageUrl)).length, 0, 'nothing was saved');
+  } finally {
+    backend.fake.state.stillWorking = false;
+    await page.close();
+  }
+
+  /* the title is a link: pressing it goes back to that page, in a new tab */
+  await options.bringToFront();
+  const link = options.locator('#not-saved-list li a');
+  assert.deepEqual([await link.getAttribute('target'), await link.getAttribute('rel')], ['_blank', 'noopener noreferrer']);
+  const [opened] = await Promise.all([context.waitForEvent('page'), link.click()]);
+  await opened.waitForLoadState();
+  assert.equal(opened.url(), pageUrl);
+  await opened.close();
+  assert.deepEqual(await card(), lines(row(title, pageUrl)), 'going there leaves the line');
+  assert.equal(await mark(), '!', 'and the mark');
+
+  /* "Got it": the line goes, the card with it, and the mark */
+  await options.bringToFront();
+  await gotIt(0);
+  await shows('the card gone', NO_LINES);
+  await until('the mark gone', async () => (await mark()) === '', 5000);
+  assert.deepEqual((await stored('notSaved')) ?? [], []);
+});
+
+/* ---------------------------------------------------------------- 2 */
+
+test('several saves that ended, of both endings, each on its line in the order they ended: without a title the address itself, a title without an address is not a link, a save with neither leaves no line; "Got it" takes its own line away and the "!" stays until the last line is cleared (extension#31)', T, async () => {
+  await fromTheStart();
+  const long = `https://made-up.invalid/31/a-link?${'x'.repeat(400)}`;
+  const first = madeUp('first', { kind: 'link', url: 'https://made-up.invalid/31/first', title: '编造的第一页', entry: 'toolbar' });
+  /* refused by the core when they are sent again: a link saved from the right-click menu (it never has a title); a
+     selection from a page that is not a web page (a title, no address); a selection that has neither */
+  const link = madeUp('a-link', { kind: 'link', url: long, entry: 'context-menu', ...REFUSED });
+  const file = madeUp('a-file', { kind: 'text', text: '编造的一段字，三十一', title: '编造的文件页', entry: 'context-menu', ...REFUSED });
+  const bare = madeUp('neither', { kind: 'text', text: '编造的另一段字，三十一', entry: 'context-menu', ...REFUSED });
+
+  await givenUp(first);
+  await shows('the first line', lines(row('编造的第一页', 'https://made-up.invalid/31/first')));
+  await goOut([link, file, bare]);
+  const three = lines(row('编造的第一页', 'https://made-up.invalid/31/first'), row(long, long), row('编造的文件页', null));
+  await shows('three lines, in the order the saves ended', three);
+  const kept = await stored('notSaved');
+  const notified = await until('all four to be said', async () => ((await wouldNotify()).length >= 4 ? wouldNotify() : null));
+  /* the long address: one line, cut where it does not fit, the button whole and inside the card */
+  const fit = await options.evaluate(() => {
+    const box = document.getElementById('not-saved').getBoundingClientRect();
+    return [...document.querySelectorAll('#not-saved-list li')].map((li) => {
+      const name = li.firstElementChild;
+      const button = li.querySelector('button').getBoundingClientRect();
+      return { cut: name.scrollWidth > name.clientWidth, oneLine: li.getBoundingClientRect().height <= button.height + 2, inside: button.right <= box.right && button.left >= box.left && button.width > 20 };
+    });
+  });
+  console.log(`# found, four saves that ended (one given up, three refused), interface ${lang}: the page ${JSON.stringify({ ...(await card()), rows: (await card()).rows.map((r) => ({ ...r, text: r.text.slice(0, 60), link: r.link?.slice(0, 60) ?? null })) })}; kept keys ${JSON.stringify(kept.map((l) => l.key))}; how they fit ${JSON.stringify(fit)}; handed to notifications ${notified.length}; the mark ${JSON.stringify(await mark())}`);
+  assert.deepEqual(kept.map((l) => l.key), [first.key, link.key, file.key], 'the one with neither a title nor an address has no line');
+  assert.deepEqual(kept.map((l) => Object.keys(l).sort().join()), ['at,key,title,url', 'at,key,url', 'at,key,title'], 'no text and no picture is kept');
+  assert.equal(notified.length, 4, 'each of the four was said as before, the one without a line too');
+  assert.equal(notified[0], await word('gave_up_busy', '编造的第一页'));
+  assert.deepEqual(fit, [{ cut: false, oneLine: true, inside: true }, { cut: true, oneLine: true, inside: true }, { cut: false, oneLine: true, inside: true }]);
+  assert.equal(await mark(), '!');
+  assert.equal((await backend.items()).filter((i) => (i.url ?? '').startsWith('https://made-up.invalid/31/')).length, 0, 'none of them was saved');
+
+  /* each button is described by what its line is called, and the list is named by its head: no words are added */
+  const described = await options.evaluate(() => [...document.querySelectorAll('#not-saved-list li')].map((li) => document.getElementById(li.querySelector('button').getAttribute('aria-describedby')) === li.firstElementChild));
+  assert.deepEqual([described, await options.locator('#not-saved-list').getAttribute('aria-labelledby')], [[true, true, true], 'not-saved-line']);
+  assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [aria-label], #not-saved [title]').length), 0);
+
+  /* "Got it" on the middle line, from the keyboard: that line goes, the others stay where they were, the head counts
+     two, and the keyboard is on the button of the line that took its place */
+  await options.bringToFront();
+  await options.locator('#not-saved-list li').nth(1).locator('button').focus();
+  await options.keyboard.press('Enter');
+  await shows('two lines', lines(row('编造的第一页', 'https://made-up.invalid/31/first'), row('编造的文件页', null)));
+  assert.equal((await card()).head, await word('opt_not_saved', '2'));
+  assert.equal(await options.evaluate(() => [...document.querySelectorAll('#not-saved-list button')].indexOf(document.activeElement)), 1, 'the keyboard stays in the list');
+  await sleep(600);
+  assert.equal(await mark(), '!', 'lines are left: the mark stays');
+  await gotIt(0);
+  await shows('one line', lines(row('编造的文件页', null)));
+  await sleep(600);
+  assert.equal(await mark(), '!', 'one line is left: the mark stays');
+  await gotIt(0);
+  await shows('the card gone', NO_LINES);
+  await until('the mark gone with the last line', async () => (await mark()) === '', 5000);
+  assert.deepEqual((await stored('notSaved')) ?? [], []);
+});
+
+/* ---------------------------------------------------------------- 3 */
+
+test('a tab\'s own mark, on a page that cannot be scripted: it shows for its five seconds and goes, as before; with no line left the tab then shows nothing, with a line left the button\'s "!" is back on it (extension#31)', T, async () => {
+  await fromTheStart();
+  /* a host the build may not touch, as the web store is for a packaged build */
+  const closed = async (path, wanted) => {
+    const url = `${site.closedUrl}/${path}`;
+    const page = await context.newPage();
+    await page.goto(url);
+    const tabId = await tabIdOf(page);
+    const before = [await mark(tabId), await mark()];
+    const started = Date.now();
+    const ofTheTab = watch(() => mark(tabId), MARK_MS + 2200, started);
+    const whole = watch(() => mark(), MARK_MS + 2200, started);
+    await pressOn(tabId, { url, title: '编造的关着的一页' });
+    const [t, w] = await Promise.all([ofTheTab, whole]);
+    await page.close();
+    const on = t.find(([, v]) => v === '✓')?.[0];
+    const off = t.find(([ms, v]) => on !== undefined && ms > on && v !== '✓')?.[0];
+    console.log(`# found, a page that cannot be scripted, ${wanted.what}, interface ${lang}: before ${JSON.stringify(before)}; the tab's mark ${JSON.stringify(t)} ("✓" stayed ${off - on} ms); the whole button's meanwhile ${JSON.stringify(w)}`);
+    assert.deepEqual(before, [wanted.rest, wanted.rest]);
+    assert.deepEqual(valuesOf(t), [wanted.rest, '✓', wanted.rest], 'its own mark came, and after its time the tab shows what the button shows');
+    assert.ok(off - on > MARK_MS - 1000 && off - on < MARK_MS + 1500, `the tab's own mark stayed its five seconds: ${off - on} ms`);
+    assert.deepEqual(valuesOf(w), [wanted.rest], 'the whole button\'s mark was not touched');
+    assert.equal((await itemsWith((i) => i.url === url)).length, 1, 'the page was saved');
+  };
+  await closed('closed-31-a', { what: 'no line left', rest: '' });
+
+  await givenUp(madeUp('beside-a-tab', { kind: 'link', url: 'https://made-up.invalid/31/beside-a-tab', title: '编造的一页', entry: 'toolbar' }));
+  await shows('one line', lines(row('编造的一页', 'https://made-up.invalid/31/beside-a-tab')));
+  await until('the mark', async () => (await mark()) === '!');
+  await closed('closed-31-b', { what: 'one line left', rest: '!' });
+
+  await gotIt(0);
+  await shows('the card gone', NO_LINES);
+  await until('the mark gone', async () => (await mark()) === '', 5000);
+});
+
+/* ---------------------------------------------------------------- 4 */
+
+test('the lines and the "!" outlive a disconnect, a revocation that the browser finds out, and a new connection, as the queue does (extension#31)', T, async () => {
+  await fromTheStart();
+  await givenUp(madeUp('kept-over', { kind: 'link', url: 'https://made-up.invalid/31/kept-over', title: '编造的留下的一页', entry: 'toolbar' }));
+  const one = lines(row('编造的留下的一页', 'https://made-up.invalid/31/kept-over'));
+  await shows('one line', one);
+  await until('the mark', async () => (await mark()) === '!');
+  const found = {};
+  const now = async () => [await view(), JSON.stringify(await card()) === JSON.stringify(one), await mark()];
+
+  /* "Disconnect" */
+  await options.bringToFront();
+  await options.locator('#disconnect').click();
+  await until('the connect view', async () => (await view()) === 'connect', 30000);
+  await sleep(500);
+  found.disconnected = await now();
+  /* connected again, with a new code */
+  await connect();
+  await sleep(500);
+  found.connected_again = await now();
+  /* revoked at the core, and the browser finds out when it sends what waits (the save stays in the queue, as before) */
+  const credential = await stored('credential');
+  backend.fake.state.devices.delete(credential);
+  const waiting = madeUp('waits-over', { kind: 'link', url: 'https://made-up.invalid/31/waits-over', title: '编造的排着队的一页', entry: 'toolbar' });
+  await inWorker((queue) => chrome.storage.local.set({ queue }), [waiting]);
+  await wake();
+  await until('the connect view', async () => (await view()) === 'connect', 30000);
+  await sleep(500);
+  found.revoked = await now();
+  found.queue_when_revoked = ((await stored('queue')) ?? []).map((q) => q.key);
+  /* and connected once more: what waited goes out under the new connection, the line is still there */
+  await connect();
+  await until('the queue to go out', async () => ((await stored('queue')) ?? []).length === 0, 30000);
+  await sleep(500);
+  found.connected_once_more = await now();
+  console.log(`# found, a line over a disconnect, a new connection, a revocation found out and one more connection, interface ${lang}: [view, the same line, the mark] ${JSON.stringify(found)}`);
+  assert.deepEqual(found, {
+    disconnected: ['connect', true, '!'],
+    connected_again: ['connected', true, '!'],
+    revoked: ['connect', true, '!'],
+    queue_when_revoked: [waiting.key],
+    connected_once_more: ['connected', true, '!'],
+  });
+  assert.equal((await itemsWith((i) => i.url === 'https://made-up.invalid/31/waits-over')).length, 1, 'the queue was kept over the revocation and sent under the new connection, as before');
+
+  await gotIt(0);
+  await shows('the card gone', NO_LINES);
+  await until('the mark gone', async () => (await mark()) === '', 5000);
+});
+
+/* ---------------------------------------------------------------- 5 */
+
+test('changing the KeepEssence address drops the lines together with the queue, and the "!" goes with them (extension#31)', T, async () => {
+  await fromTheStart();
+  /* another KeepEssence on this machine; the test build may reach 127.0.0.1 on any port, so the browser does not ask */
+  const other = createFakeCore();
+  others.add(other);
+  const otherUrl = await other.start(0);
+  try {
+    await givenUp(madeUp('at-the-old-address', { kind: 'link', url: 'https://made-up.invalid/31/at-the-old-address', title: '编造的旧地址上的一页', entry: 'toolbar' }));
+    const waiting = madeUp('waits-at-the-old-address', { kind: 'link', url: 'https://made-up.invalid/31/waits-at-the-old-address', title: '编造的排着队的一页', entry: 'toolbar' }, waits);
+    await inWorker((queue) => chrome.storage.local.set({ queue }), [waiting]);
+    await shows('one line', lines(row('编造的旧地址上的一页', 'https://made-up.invalid/31/at-the-old-address')));
+    await until('the mark', async () => (await mark()) === '!');
+    const before = { queue: ((await stored('queue')) ?? []).length, lines: ((await stored('notSaved')) ?? []).length, mark: await mark() };
+
+    await options.bringToFront();
+    await options.locator('#advanced').evaluate((el) => (el.open = true));
+    await options.locator('#server').fill(otherUrl);
+    await options.locator('#server-save').click();
+    await until('the address to be changed', async () => (await stored('server')) === otherUrl, 30000);
+    await shows('the card gone', NO_LINES);
+    await until('the mark gone', async () => (await mark()) === '', 5000);
+    const after = { queue: ((await stored('queue')) ?? []).length, lines: ((await stored('notSaved')) ?? []).length, mark: await mark(), error: await options.locator('#server-error').isHidden() };
+    console.log(`# found, the address changed with one line and one save waiting, interface ${lang}: before ${JSON.stringify(before)}; after ${JSON.stringify(after)}`);
+    assert.deepEqual(before, { queue: 1, lines: 1, mark: '!' });
+    assert.deepEqual(after, { queue: 0, lines: 0, mark: '', error: true });
+    assert.equal((await backend.items()).filter((i) => (i.url ?? '').includes('at-the-old-address')).length, 0);
+  } finally {
+    /* back to the address the test build knows, for the cases after this one. The other core is stopped whatever
+       happened before: a listening core that is left behind keeps this file's process from ending. */
+    try {
+      await options.locator('#advanced').evaluate((el) => (el.open = true));
+      await options.locator('#server').fill(backend.url, { timeout: 5000 });
+      await options.locator('#server-save').click({ timeout: 5000 });
+      await until('the address to be the first again', async () => (await stored('server')) === backend.url, 30000).catch(() => {});
+      await options.locator('#advanced').evaluate((el) => (el.open = false));
+    } finally {
+      await quietly(() => other.stop());
+      others.delete(other);
+    }
+  }
+});
+
+/* ---------------------------------------------------------------- 6 */
+
+test('the line of a queue that is sent by itself: the settled sentence with 1 and with several (extension#31: the English one no longer says "they" of one item; the Chinese one is what it was)', T, async () => {
+  await fromTheStart();
+  const queued = (n) => Array.from({ length: n }, (_, i) => madeUp(`queued-${i}`, { kind: 'link', url: `https://made-up.invalid/31/queued-${i}`, title: `编造的排着队的一页 ${i}`, entry: 'toolbar' }, waits));
+  const line = options.locator('#queued-line');
+  const found = {};
+  try {
+    for (const n of [1, 3]) {
+      await inWorker((queue) => chrome.storage.local.set({ queue }), queued(n));
+      found[n] = await until(`the line with ${n}`, async () => ((await line.isVisible()) && (await line.textContent()) === QUEUED_BY_ITSELF[lang].replace('$1', String(n)) ? line.textContent() : null), 10000).catch(() => line.textContent());
+      assert.equal(found[n], QUEUED_BY_ITSELF[lang].replace('$1', String(n)));
+      assert.equal(found[n], await word('opt_queued_busy', String(n)));
+    }
+    console.log(`# found, a queue that is sent by itself, interface ${lang}: ${JSON.stringify(found)}`);
+    if (lang === 'en') assert.ok(!/they/i.test(`${found[1]} ${found[3]}`) && found[1] === '1 queued, to be saved automatically.' && found[3] === '3 queued, to be saved automatically.');
+    assert.deepEqual(await card(), NO_LINES, 'a save that waits has no line: it was not given up');
+    assert.equal(await mark(), '');
+  } finally {
+    await until(
+      'nothing to wait',
+      async () => {
+        await inWorker(() => chrome.storage.local.remove('queue'));
+        await sleep(400);
+        return ((await stored('queue')) ?? []).length === 0;
+      },
+      20000,
+    );
+  }
+  assert.equal((await backend.items()).filter((i) => (i.url ?? '').includes('/31/queued-')).length, 0, 'none of the made-up saves was sent');
+});
+
+/* ---------------------------------------------------------------- 7 */
+
+test('the worker started again, and the browser started again with the same profile: the "!" is back as long as a line is left, and the line is on the page (extension#31)', T, async () => {
+  await fromTheStart();
+  await givenUp(madeUp('over-a-restart', { kind: 'link', url: 'https://made-up.invalid/31/over-a-restart', title: '编造的重启后还在的一页', entry: 'toolbar' }));
+  const one = lines(row('编造的重启后还在的一页', 'https://made-up.invalid/31/over-a-restart'));
+  await shows('one line', one);
+  await until('the mark', async () => (await mark()) === '!');
+  assert.equal(((await stored('queue')) ?? []).length, 0, 'nothing waits: a worker that starts again has nothing to say');
+  const found = {};
+
+  /* the worker: stopped the way the browser stops it, and woken by the next thing that happens. The mark is taken off
+     by hand first (a browser that starts again has none), so that only the waking worker can have put it back. */
+  await inWorker(() => void (globalThis.keBefore = true));
+  found.set_off_by_hand = await options.evaluate(() => chrome.action.setBadgeText({ text: '' }).then(() => chrome.action.getBadgeText({})));
+  const cdp = await context.newCDPSession(options);
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const target = targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(id));
+  found.stopped = await cdp.send('Target.closeTarget', { targetId: target.targetId }).then((r) => r.success !== false, (e) => `refused: ${e.message}`);
+  await cdp.detach().catch(() => {});
+  await sleep(500);
+  found.a_new_worker = await until('a worker that does not know the first', () => inWorker(() => globalThis.keBefore !== true), 15000).catch(() => false);
+  found.mark_with_the_worker_back = await until('the mark', async () => ((await mark()) === '!' ? '!' : null), 5000).catch(() => mark());
+  found.line_with_the_worker_back = JSON.stringify(await card()) === JSON.stringify(one);
+
+  /* the browser: closed, and started again with the same profile, as the repository's cases start it */
+  await context.close();
+  await start();
+  await until('a view', async () => (await view()) !== 'loading');
+  found.mark_after_the_browser_started_again = await until('the mark', async () => ((await mark()) === '!' ? '!' : null), 8000).catch(() => mark());
+  found.line_after_the_browser_started_again = await shows('the line', one).then(() => true, () => false);
+  console.log(`# found, a line over a worker and a browser that start again, interface ${lang}: ${JSON.stringify(found)}`);
+  assert.deepEqual(found, {
+    set_off_by_hand: '',
+    stopped: true,
+    a_new_worker: true,
+    mark_with_the_worker_back: '!',
+    line_with_the_worker_back: true,
+    mark_after_the_browser_started_again: '!',
+    line_after_the_browser_started_again: true,
+  });
+
+  await options.bringToFront();
+  await gotIt(0);
+  await shows('the card gone', NO_LINES);
+  await until('the mark gone', async () => (await mark()) === '', 5000);
+  assert.deepEqual((await stored('notSaved')) ?? [], []);
+});
+
+/* ---------------------------------------------------------------- 8 */
+
+test('a save that ended with neither a title nor an address has no line, and its "!" leaves after its five seconds, as before: a "!" that stays always has a line to show for it (extension#31)', T, async () => {
+  await fromTheStart();
+  const bare = madeUp('neither-by-itself', { kind: 'text', text: '编造的又一段字，三十一', entry: 'context-menu', ...REFUSED });
+  const items = (await backend.items()).length;
+  const started = Date.now();
+  const whole = watch(() => mark(), MARK_MS + 3500, started);
+  await goOut([bare]);
+  const seen = await whole;
+  const on = seen.find(([, v]) => v === '!')?.[0];
+  const off = seen.find(([ms, v]) => on !== undefined && ms > on && v !== '!')?.[0];
+  const notified = await wouldNotify();
+  console.log(`# found, a save that ended with neither a title nor an address, interface ${lang}: the mark on the button ${JSON.stringify(seen)} ("!" stayed ${off - on} ms); the page ${JSON.stringify(await card())}; kept ${JSON.stringify((await stored('notSaved')) ?? [])}; handed to notifications ${notified.length}`);
+  assert.deepEqual(valuesOf(seen), ['', '!', ''], 'the mark came and went');
+  assert.ok(off - on > MARK_MS - 1000 && off - on < MARK_MS + 1500, `it stayed its five seconds: ${off - on} ms`);
+  assert.deepEqual(await card(), NO_LINES, 'no line: there is nothing it could show');
+  assert.deepEqual((await stored('notSaved')) ?? [], []);
+  assert.equal(notified.length, 1, 'said as before');
+  assert.equal((await backend.items()).length, items, 'it was not saved');
+});

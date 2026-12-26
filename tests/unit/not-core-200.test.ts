@@ -250,7 +250,7 @@ test('a 2xx that is not the core\'s, to a queued save that is sent again: it sta
     );
     assert.deepEqual(sent, ['key-000001'], `${what}: the one behind is not sent past it`);
     assert.deepEqual(report, { remaining: [{ ...pressed, reached: true }, behind], sent: 0, rejected: [], stopped: 'later' }, what);
-    // the options page then says "N queued; they'll be saved automatically", not "once you are online and connected"
+    // the options page then says "N queued, to be saved automatically", not "once you are online and connected"
     assert.equal(waitsForCore(report.remaining), true);
   }
   // and once the core itself answers, it goes out and leaves the queue

@@ -1,8 +1,9 @@
 /* What this extension keeps in chrome.storage.local: the server address, the device (its name
-   and its credential, which is never shown), the shared rules it last fetched, and saves that
-   are waiting. Nothing of what the user saved comes back from the core, so nothing of it is here. */
+   and its credential, which is never shown), the shared rules it last fetched, saves that
+   are waiting, and of a save that ended without being saved the title and the address of its page
+   (extension#31). Nothing of what the user saved comes back from the core, so nothing of it is here. */
 import { serverOrigin } from './items.ts';
-import type { Meta, PendingSave } from './types.ts';
+import type { Meta, NotSaved, PendingSave } from './types.ts';
 
 declare const KE_DEFAULT_SERVER: string;
 
@@ -16,6 +17,8 @@ export interface Stored {
   deviceName?: string;
   meta?: { server: string; at: number; meta: Meta };
   queue?: PendingSave[];
+  /** extension#31: saves that ended without being saved, until the user has pressed "Got it" on each (lib/notsaved.ts) */
+  notSaved?: NotSaved[];
 }
 
 export const read = <K extends keyof Stored>(...keys: K[]) => chrome.storage.local.get(keys) as Promise<Pick<Stored, K>>;

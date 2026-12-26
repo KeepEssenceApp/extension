@@ -104,7 +104,8 @@ test('nothing the English interface shows says "tier" (extension#17)', () => {
 // page's line for a queue that does not wait for the network or the connection; and what is said when such a save is
 // given up at the sixth 409 in a row. The words are the user-experience review's, on extension#13: `queued_busy` and
 // `gave_up_busy_unnamed` from comment 7865129796, `opt_queued_busy` from comment 7864967568 (its "N" is "$1" here, where
-// the number goes). extension#39: a save that is given up is now named in the sentence (`gave_up_busy`, held further
+// the number goes; extension#31: its English wording is now that of extension#13's comment 7865428585, "they" for one
+// item was wrong, the Chinese is as it was). extension#39: a save that is given up is now named in the sentence (`gave_up_busy`, held further
 // down). A save that has nothing to be named by gets `gave_up_busy_unnamed`, whose words are now those of
 // extension#39's comment 7877956771: such a save was not pressed on a web page, so the sentence of extension#13,
 // which sent the reader back to "that page", was not true of it.
@@ -117,7 +118,7 @@ const BUSY_WORDS: Record<string, { zh_CN: string; en: string }> = {
     zh_CN: '有一条没存入。KeepEssence 那边一直没处理完，请再存一次。',
     en: 'One item wasn’t saved. KeepEssence didn’t finish in time. Please save it again.',
   },
-  opt_queued_busy: { zh_CN: '有 $1 条排着队，会自动存入。', en: '$1 queued; they’ll be saved automatically.' },
+  opt_queued_busy: { zh_CN: '有 $1 条排着队，会自动存入。', en: '$1 queued, to be saved automatically.' },
 };
 
 test('the sentences for a save that waits because KeepEssence is busy are in both locale files word for word (extension#13, extension#14)', () => {
@@ -321,7 +322,7 @@ test('the sentence for saves that wait for this browser to be connected is in bo
     assert.equal(messages.opt_queued_connect?.message, WAITS_TO_CONNECT[lang], lang);
     assert.equal((messages.opt_queued_connect?.message ?? '').split('$1').length, 2, `${lang}: the number goes in once`);
     // the two lines of a browser that is connected are as they were
-    assert.equal(messages.opt_queued_busy?.message, lang === 'zh_CN' ? '有 $1 条排着队，会自动存入。' : '$1 queued; they’ll be saved automatically.');
+    assert.equal(messages.opt_queued_busy?.message, lang === 'zh_CN' ? '有 $1 条排着队，会自动存入。' : '$1 queued, to be saved automatically.');
     assert.equal(messages.opt_queued?.message, lang === 'zh_CN' ? '有 $1 条排着队，联网并接入后自动存入。' : '$1 queued. They will be saved when you are online and connected.');
   }
   const html = read('options.html');

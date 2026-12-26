@@ -65,6 +65,8 @@
   "opt_queued": { "message": "有 $1 条排着队，联网并接入后自动存入。" },
   "opt_queued_busy": { "message": "有 $1 条排着队，会自动存入。" },
   "opt_queued_connect": { "message": "有 $1 条还没存入，排着队。接入后自动存入，不用再点。" },
+  "opt_not_saved": { "message": "有 $1 条没存进去：" },
+  "opt_not_saved_seen": { "message": "知道了" },
   "opt_advanced": { "message": "自己架设的 KeepEssence" },
   "opt_server_label": { "message": "KeepEssence 地址" },
   "opt_server_hint": { "message": "自己架设的才需要改。改地址时浏览器会问一次是否允许扩展访问它；改了要重新接入，排着队的条目不会带过去。" },

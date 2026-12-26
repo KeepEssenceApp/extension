@@ -689,7 +689,9 @@ test('E3 the core still works on the same key at the sixth 409 in a row: the sav
       },
       30000,
     );
-    /* said where a page cannot show it: the mark on the button (it leaves after five seconds) and one notification */
+    /* said where a page cannot show it: the mark on the button and one notification. extension#31: the mark no
+       longer leaves after five seconds; it stays while the save has its line on the options page (the line and the
+       mark are in tests/e2e/not-saved-lines.test.mjs, which raises no notification) */
     await until('the badge', async () => (await inWorker(() => chrome.action.getBadgeText({}))) === '!', 4000);
     const notes = await until('the notification', async () => {
       const all = await inWorker(() => new Promise((ok) => chrome.notifications.getAll(ok)));
@@ -713,6 +715,13 @@ test('E3 the core still works on the same key at the sixth 409 in a row: the sav
   assert.equal((await itemsWith((i) => i.url === pageUrl)).length, 0, 'nothing was saved');
   assert.equal(await page.locator('#keepessence-toast').count(), 0, 'not said in the page: nobody may be looking at it by then');
   await nothingWaits();
+  /* extension#31: beside the real notification the save has its line on the options page; "Got it" takes the line
+     and the mark away, so the cases after this one start with neither */
+  const row = options.locator('#not-saved-list li');
+  await until('the line of the save that was given up', async () => (await row.count()) === 1);
+  assert.equal(await row.locator('a').getAttribute('href'), pageUrl);
+  await row.locator('button').click();
+  await until('the line and the mark to be gone', async () => (await row.count()) === 0 && (await inWorker(() => chrome.action.getBadgeText({}))) === '');
   await clearNotifications();
   await page.close();
 });

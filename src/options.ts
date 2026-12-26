@@ -1,13 +1,16 @@
 /* The options page: connecting with a short code (rule B8: the only action is pressing Allow
    in KeepEssence; the credential is never shown), then the name, the address and "disconnect".
-   Nothing the user saved is shown here or anywhere in this extension. */
+   Nothing the user saved is shown here or anywhere in this extension. A save that ended without
+   being saved has a line here, with the title and the address of its page, until "Got it" is
+   pressed on it (extension#31). */
 import * as api from './lib/api.ts';
 import { howLines } from './lib/how.ts';
 import { deviceName, serverOrigin } from './lib/items.ts';
 import { closed, langOf, withReason } from './lib/messages.ts';
+import { lineShows } from './lib/notsaved.ts';
 import { verdict, waitsForCore } from './lib/queue.ts';
 import { DEFAULT_SERVER, mayReach, originPattern, read, remove, serverAddress, write } from './lib/store.ts';
-import type { DeviceCode } from './lib/types.ts';
+import type { DeviceCode, NotSaved } from './lib/types.ts';
 
 const POLL_MS = 2000;
 const t = (name: string, subs?: string | string[]) => chrome.i18n.getMessage(name, subs) || name;
@@ -168,6 +171,52 @@ $('disconnect').addEventListener('click', async () => {
   show($('disconnect-error'), reason ? withReason((said) => t('opt_disconnect_failed', said), reason) : t('opt_disconnect_unreachable'));
 });
 
+/* ---------------------------------------------------------------- not saved */
+
+let listed: string | null = null; // the lines this page shows now; the list is built again only when they changed
+
+/** extension#31. The saves that ended without being saved, each on a line of its own until "Got it" is pressed on
+    it: above them how many there are; on each line what the save is called, as a link that opens its page in a new
+    tab (lib/notsaved.ts, `lineShows`: the title, or the address itself; no link when there is no address), and the
+    button. The lines are in the order the saves ended, so none moves when another comes. Pressing the button asks
+    the worker to take the line away (it is the only one that writes them); the page then follows what is stored,
+    as it does everywhere else.
+    Every button has the same word, so each is described by what its line is called (for a screen reader; no words
+    are added for it). A button pressed from the keyboard leaves the keyboard on the button that takes its place. */
+function notSaved(lines: NotSaved[]): void {
+  const now = JSON.stringify(lines.map((l) => [l.key, l.title, l.url]));
+  if (now === listed) return;
+  listed = now;
+  const list = $('not-saved-list');
+  const held = [...list.querySelectorAll('button')].findIndex((b) => b === document.activeElement);
+  $('not-saved').hidden = lines.length === 0;
+  $('not-saved-line').textContent = lines.length ? t('opt_not_saved', String(lines.length)) : '';
+  list.replaceChildren(
+    ...lines.map((line, i) => {
+      const { text, href } = lineShows(line);
+      let name: HTMLElement;
+      if (href) {
+        const link = document.createElement('a');
+        link.href = href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        name = link;
+      } else name = document.createElement('span');
+      name.textContent = text;
+      name.id = `not-saved-name-${i}`;
+      const seen = document.createElement('button');
+      seen.className = 'ghost';
+      seen.textContent = t('opt_not_saved_seen');
+      seen.setAttribute('aria-describedby', name.id);
+      seen.addEventListener('click', () => void chrome.runtime.sendMessage({ type: 'ke-seen', key: line.key }).catch(() => {}));
+      const row = document.createElement('li');
+      row.append(name, seen);
+      return row;
+    }),
+  );
+  if (held >= 0) list.querySelectorAll('button')[Math.min(held, lines.length - 1)]?.focus();
+}
+
 /* ---------------------------------------------------------------- the address */
 
 $('grant').addEventListener('click', async () => {
@@ -190,7 +239,9 @@ $('server-save').addEventListener('click', () => {
     current = null;
     const { credential } = await read('credential');
     if (credential) await api.revokeThisDevice({ server: was, lang, credential }); // the old core should forget this browser
-    await remove('credential', 'device', 'meta', 'queue');
+    /* extension#31: the lines of saves that were not saved go with the queue they came from. They are about the
+       KeepEssence at the old address. Disconnecting, and connecting again, leaves them, as it leaves the queue. */
+    await remove('credential', 'device', 'meta', 'queue', 'notSaved');
     await write({ server: next });
     return init();
   });
@@ -205,9 +256,10 @@ let shown: string | null = null;
 
 async function init(): Promise<void> {
   const server = await serverAddress();
-  const stored = await read('credential', 'device', 'deviceName', 'queue');
+  const stored = await read('credential', 'device', 'deviceName', 'queue', 'notSaved');
   const address = $<HTMLInputElement>('server');
   if (document.activeElement !== address) address.value = server;
+  notSaved(stored.notSaved ?? []); // whatever the connection is: connected or not, the address allowed or not
   const waiting = stored.queue?.length ?? 0;
   /* extension#39. Not connected, and something waits: a press before connecting put it in the queue and opened this
      page. It is said at the top of the card, under its title, in the size of the body, so that it is what a person
@@ -269,7 +321,7 @@ async function init(): Promise<void> {
 
 /* the stored state is the truth: connected, revoked, queued — the page follows it */
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes)) void init();
+  if (area === 'local' && ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes || 'notSaved' in changes)) void init();
 });
 
 void (async () => {

@@ -1,0 +1,193 @@
+/* extension#31. A queued save that ended without being saved keeps a line on the options page until "Got it" is
+   pressed on it, and the button keeps the mark "!" as long as a line is left. Here: what is kept of such a save,
+   which saves leave a line, what a line shows, the words (the user-experience review's, word for word), and the
+   places in the code that hold the rule together. The page and the mark themselves are in
+   tests/e2e/not-saved-lines.test.mjs. */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { leavesLine, lineOf, lineShows, NOT_SAVED_MAX, withLine, withoutLine } from '../../src/lib/notsaved.ts';
+import { QUEUE_MAX_ITEMS, type Ended } from '../../src/lib/queue.ts';
+import type { NotSaved, PendingSave, SaveRequest } from '../../src/lib/types.ts';
+
+const read = (path: string) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
+const NOW = 1_800_000_000_000;
+const save = (key: string, request: SaveRequest): PendingSave => ({ key, request, at: NOW - 600_000 });
+/* the two ways a queued save ends without being saved (lib/queue.ts, `Ended`) */
+const givenUp = (entry: PendingSave): Ended => ({ entry, gaveUp: true });
+const refused = (entry: PendingSave): Ended => ({ entry, reason: 'A made-up reason.' });
+
+test('a queued save that ended without being saved leaves a line, whichever way it ended: the title and the address of its page, its key and when; nothing of what was to be saved (extension#31)', () => {
+  const page: SaveRequest = { kind: 'link', url: 'https://made-up.invalid/a-page', title: '  A made-up page  ', text: 'the selected words, which are not kept', entry: 'toolbar' };
+  const entry: PendingSave = { ...save('key-1', page), image: { base64: 'AAAA', sha256: 'x', bytes: 3, content_type: 'image/webp' }, busy: { times: 5, until: 0 }, reached: true };
+  for (const [what, ended] of [['given up at the sixth 409', givenUp(entry)], ['refused by the core when it was sent again', refused(entry)]] as const) {
+    assert.equal(leavesLine(ended), true, what);
+    assert.deepEqual(lineOf(ended, NOW), { key: 'key-1', title: 'A made-up page', url: 'https://made-up.invalid/a-page', at: NOW }, what);
+    assert.deepEqual(Object.keys(lineOf(ended, NOW) ?? {}).sort(), ['at', 'key', 'title', 'url'], `${what}: no text, no picture, nothing else`);
+  }
+});
+
+test('a line without a title has the address; without a web address only the title; a save with neither leaves no line (extension#31)', () => {
+  /* a link saved from the right-click menu never has a title */
+  assert.deepEqual(lineOf(givenUp(save('link', { kind: 'link', url: 'https://made-up.invalid/linked', entry: 'context-menu' })), NOW), { key: 'link', url: 'https://made-up.invalid/linked', at: NOW });
+  assert.deepEqual(lineOf(refused(save('blank', { kind: 'link', url: 'http://made-up.invalid/untitled', title: '   ' })), NOW), { key: 'blank', url: 'http://made-up.invalid/untitled', at: NOW });
+  /* a selection taken from a page that is not a web page: the request has the page's title and no address */
+  assert.deepEqual(lineOf(givenUp(save('file', { kind: 'text', text: 'made-up words', title: 'A made-up file' })), NOW), { key: 'file', title: 'A made-up file', at: NOW });
+  /* an address that is not a web address is not kept: only what "go back to that page" can open */
+  for (const url of ['file:///made-up/notes.txt', 'javascript:alert(1)', 'chrome://version/', 'data:text/html,x', 'made-up.invalid/no-scheme']) {
+    assert.deepEqual(lineOf(givenUp(save('odd', { kind: 'text', text: 'made-up words', title: 'A made-up title', url })), NOW), { key: 'odd', title: 'A made-up title', at: NOW }, url);
+  }
+  /* neither: there is nothing a line could show */
+  assert.equal(lineOf(givenUp(save('none', { kind: 'text', text: 'made-up words' })), NOW), null);
+  assert.equal(lineOf(refused(save('none', { kind: 'image', asset_id: 'as_made_up' })), NOW), null);
+  assert.equal(lineOf(refused(save('none', { kind: 'text', text: 'made-up words', url: 'file:///made-up/notes.txt', title: ' ' })), NOW), null);
+});
+
+const line = (key: string, more: Partial<NotSaved> = {}): NotSaved => ({ key, title: `Made-up ${key}`, url: `https://made-up.invalid/${key}`, at: NOW, ...more });
+
+test('the lines stay in the order the saves ended, one for each save, and a hundred at the most: then the oldest go (extension#31)', () => {
+  let lines: NotSaved[] = [];
+  for (const key of ['a', 'b', 'c']) lines = withLine(lines, line(key));
+  assert.deepEqual(lines.map((l) => l.key), ['a', 'b', 'c'], 'a new one comes last: none of the others moves');
+  const again = withLine(lines, line('b', { title: 'Another title', at: NOW + 1 }));
+  assert.equal(again, lines, 'the same key twice is one line, and the list is the same list');
+  assert.equal(NOT_SAVED_MAX, 100);
+  assert.equal(NOT_SAVED_MAX, QUEUE_MAX_ITEMS, 'as many as the queue holds');
+  let many: NotSaved[] = [];
+  for (let i = 0; i < NOT_SAVED_MAX + 2; i++) many = withLine(many, line(`k${i}`));
+  assert.equal(many.length, NOT_SAVED_MAX);
+  assert.deepEqual([many[0]?.key, many.at(-1)?.key], ['k2', `k${NOT_SAVED_MAX + 1}`], 'the two oldest went, the newest is last');
+});
+
+test('"Got it" takes one line away, the one of its key, and leaves the others where they were (extension#31)', () => {
+  const lines = [line('a'), line('b'), line('c')];
+  assert.deepEqual(withoutLine(lines, 'b').map((l) => l.key), ['a', 'c']);
+  assert.equal(withoutLine(lines, 'not-there'), lines, 'a key that has no line changes nothing: the list is the same list');
+  assert.deepEqual(withoutLine(withoutLine(withoutLine(lines, 'a'), 'c'), 'b'), []);
+  assert.deepEqual(lines.map((l) => l.key), ['a', 'b', 'c'], 'the list handed in is not changed');
+});
+
+test('what a line shows: the title, as a link to the page; the address itself when there is no title; a title without an address is not a link (extension#31)', () => {
+  assert.deepEqual(lineShows(line('a')), { text: 'Made-up a', href: 'https://made-up.invalid/a' });
+  assert.deepEqual(lineShows({ key: 'b', url: 'https://made-up.invalid/b?x=1#y', at: NOW }), { text: 'https://made-up.invalid/b?x=1#y', href: 'https://made-up.invalid/b?x=1#y' }, 'the whole address, not its host');
+  assert.deepEqual(lineShows({ key: 'c', title: 'A made-up file', at: NOW }), { text: 'A made-up file', href: null });
+  /* whatever is stored: only a web address is ever made a link */
+  for (const url of ['javascript:alert(1)', 'file:///made-up', 'chrome://settings/', 'data:text/html,x']) assert.deepEqual(lineShows({ key: 'd', title: 'A made-up title', url, at: NOW }), { text: 'A made-up title', href: null }, url);
+  /* a long title is shown whole here (the page cuts it where it does not fit); it is not the 30 characters of a notification */
+  const long = '编'.repeat(120);
+  assert.equal(lineShows({ key: 'e', title: long, url: 'https://made-up.invalid/e', at: NOW }).text, long);
+});
+
+/* The words. The user-experience review's, as settled on extension#31 in comment 7877061454: the head line in
+   Chinese and in English ("{n}" there is "$1" here, where the number goes) and the word on the button. The English
+   line for a queue that is sent by itself: extension#13 comment 7865428585 (quoted on extension#31 in comment
+   7865431940). They were put here by program from those comments, not typed. */
+const NOT_SAVED_WORDS: Record<string, { zh_CN: string; en: string }> = {
+  opt_not_saved: { zh_CN: '有 $1 条没存进去：', en: '$1 not saved:' },
+  opt_not_saved_seen: { zh_CN: '知道了', en: 'Got it' },
+};
+const QUEUED_BY_ITSELF = { zh_CN: '有 $1 条排着队，会自动存入。', en: '$1 queued, to be saved automatically.' };
+
+test('the head of the lines and the word on their button are in both locale files word for word; the English line for a queue that is sent by itself has its new wording, the Chinese one is what it was (extension#31)', () => {
+  for (const locale of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+    for (const [key, words] of Object.entries(NOT_SAVED_WORDS)) assert.equal(messages[key]?.message, words[locale], `${locale} ${key}`);
+    assert.equal((messages.opt_not_saved?.message ?? '').split('$1').length, 2, `${locale}: the number goes in once`);
+    assert.ok(!(messages.opt_not_saved_seen?.message ?? '').includes('$'), `${locale}: the button's word takes nothing`);
+    assert.equal(messages.opt_queued_busy?.message, QUEUED_BY_ITSELF[locale], `${locale} opt_queued_busy`);
+  }
+  const zh = JSON.parse(read('_locales/zh_CN/messages.json')) as Record<string, { message?: string }>;
+  const en = JSON.parse(read('_locales/en/messages.json')) as Record<string, { message?: string }>;
+  /* the head ends with a colon, the full-width one in Chinese; the lines follow it */
+  assert.ok(zh.opt_not_saved?.message?.endsWith('\uFF1A') && en.opt_not_saved?.message?.endsWith(':') && !en.opt_not_saved.message.endsWith('\uFF1A'));
+  /* the English line: one queued item is not "they" any more, and the sentence reads the same with 1 and with several */
+  assert.ok(!/\bthey\b/i.test(en.opt_queued_busy?.message ?? '') && !(en.opt_queued_busy?.message ?? '').includes(';'), en.opt_queued_busy?.message ?? '');
+  assert.equal((en.opt_queued_busy?.message ?? '').split('$1').join('1'), '1 queued, to be saved automatically.');
+  assert.equal((en.opt_queued_busy?.message ?? '').split('$1').join('3'), '3 queued, to be saved automatically.');
+});
+
+test('the options page: the lines stand in a card of their own above the connection, the head counts them, each line has the button with its word, and a link opens in a new tab (extension#31)', () => {
+  const html = read('options.html');
+  const block = '  <section class="card" id="not-saved" hidden>\n    <p id="not-saved-line"></p>\n    <ul id="not-saved-list" aria-labelledby="not-saved-line"></ul>\n  </section>\n';
+  assert.ok(html.includes(block), 'the card, hidden until there is a line, with nothing written in the document');
+  assert.ok(html.indexOf(block) < html.indexOf('<section class="card" id="connection"'), 'above the connection: it is there whatever the connection is');
+  assert.ok(html.indexOf(block) > html.indexOf('id="images"'), 'under what the page says first');
+  assert.ok(!html.includes('opt_not_saved'), 'the document names neither entry: the script writes them');
+  const options = read('options.ts');
+  assert.ok(options.includes("$('not-saved').hidden = lines.length === 0;"), 'no line, no card');
+  assert.ok(options.includes("$('not-saved-line').textContent = lines.length ? t('opt_not_saved', String(lines.length)) : '';"), 'the head says how many lines there are');
+  assert.ok(options.includes("seen.textContent = t('opt_not_saved_seen');"));
+  assert.equal(options.split("'opt_not_saved'").length - 1, 1, 'the head is written in one place');
+  assert.equal(options.split("'opt_not_saved_seen'").length - 1, 1, 'the word on the button too');
+  assert.ok(options.includes("link.target = '_blank';") && options.includes("link.rel = 'noopener noreferrer';"), 'a new tab, which knows nothing of this page');
+  /* the page asks the worker to take a line away, and follows what is stored */
+  assert.ok(options.includes("chrome.runtime.sendMessage({ type: 'ke-seen', key: line.key })"));
+  assert.ok(!/write\(\{[^}]*notSaved/.test(options), 'the page never writes the lines itself');
+  assert.ok(options.includes("|| 'notSaved' in changes)) void init();"), 'the page follows the stored lines');
+  assert.ok(options.includes("const stored = await read('credential', 'device', 'deviceName', 'queue', 'notSaved');"));
+  /* no words of the page's own about them: nothing to hover and no label; a button is described by its own line's
+     text, and the list is named by its head */
+  const shown = options.slice(options.indexOf('function notSaved('), options.indexOf('/* ---------------------------------------------------------------- the address */'));
+  assert.ok(shown.length > 200 && !/\.title\s*=|aria-label\b(?!ledby)|placeholder/.test(shown) && !/\bt\('(?!opt_not_saved'|opt_not_saved_seen')/.test(shown), 'nothing is said about a line but its own text, the head and the word on the button');
+  assert.ok(shown.includes("seen.setAttribute('aria-describedby', name.id);"), 'a button is described by its own line');
+  assert.ok(!/aria-label=|\btitle=/.test(html.slice(html.indexOf(block), html.indexOf(block) + block.length)), 'the card has no label of its own in the document');
+});
+
+test('the lines outlive a disconnect and a new connection, as the queue does, and go with the queue when the address is changed (extension#31)', () => {
+  const options = read('options.ts');
+  const background = read('background.ts');
+  /* the one place that drops them: where the queue is dropped */
+  assert.ok(options.includes("await remove('credential', 'device', 'meta', 'queue', 'notSaved');"), 'with the queue, when the address is changed');
+  assert.equal(options.split("'notSaved'").length - 1, 3, 'read, dropped with the queue, followed: named nowhere else in the page');
+  /* every place that ends a connection leaves them, as it leaves the queue */
+  const ends = [...options.matchAll(/remove\(([^)]*)\)/g), ...background.matchAll(/remove\(([^)]*)\)/g)].map((m) => m[1] ?? '');
+  assert.deepEqual(ends.filter((keys) => keys.includes('credential')).sort(), ["'credential', 'device'", "'credential', 'device'", "'credential', 'device'", "'credential', 'device'", "'credential', 'device', 'meta', 'queue', 'notSaved'"]);
+  assert.ok(!ends.some((keys) => keys.includes('notSaved') && !keys.includes("'queue'")), 'never dropped without the queue');
+});
+
+test('the mark: "!" for the whole button while a line is left, put back when the lines change and when the worker wakes; a tab\'s own mark is taken away after its time, not set to empty; a save\'s line is written before it is said (extension#31)', () => {
+  const background = read('background.ts');
+  assert.ok(background.includes("await chrome.action.setBadgeText({ text: notSaved.length ? BADGE.failed : '' });"), 'the mark that stays');
+  assert.ok(background.includes("const BADGE: Record<Tone, string> = { saved: '✓', duplicate: '✓', queued: '…', failed: '!', ask: '?' };"), 'and it is the "!" of a save that was not saved');
+  assert.ok(background.includes("chrome.storage.onChanged.addListener((changes, area) => {\n  if (area === 'local' && 'notSaved' in changes) void standing();\n});\nvoid standing();\n"), 'it follows the stored lines, and is put back when the worker starts');
+  /* a mark that says one sentence: five seconds, as before; then a tab's own is taken away and the whole button's is the one that stays */
+  assert.ok(background.includes('const MARK_MS = 5000;'));
+  assert.ok(background.includes('setTimeout(() => void (tabId != null ? chrome.action.setBadgeText({ tabId }).catch(() => {}) : standing()), MARK_MS);'));
+  assert.ok(!background.includes("setBadgeText({ text: '', ...on })"), 'a tab is not given an empty mark of its own any more: that would hide the "!" of the whole button on it');
+  /* a queued save that ended: the line first, then what is said */
+  const ended = background.slice(background.indexOf('const ended = async'), background.indexOf('/** Sends what is waiting, silently.'));
+  assert.ok(ended.indexOf('if (line) await withLines((kept) => withLine(kept, line)).catch(() => {});') > 0 && ended.indexOf('await withLines(') < ended.indexOf('return x.gaveUp ? gaveUp(undefined, x.entry)'), ended);
+  /* the worker is the only one that writes the lines, one change at a time */
+  assert.equal(background.split('write({ notSaved').length - 1, 1);
+  assert.ok(background.includes("else if (m?.type === 'ke-seen' && typeof m.key === 'string') {"));
+});
+
+test('no new permission: the manifest asks for what it asked for before (extension#31)', () => {
+  const manifest = JSON.parse(read('manifest.json')) as Record<string, unknown>;
+  assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'contextMenus', 'storage', 'notifications']);
+  assert.deepEqual(manifest.host_permissions, ['https://keepessence.app/*']);
+  assert.deepEqual(manifest.optional_host_permissions, ['https://*/*', 'http://*/*']);
+  assert.equal(manifest.optional_permissions, undefined);
+});
+
+test('README.md says what a "!" that stays on the button means and where to look, in the settled words, right after the line about the mark that leaves (extension#31)', () => {
+  const text = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  /* the user-experience review's sentence (extension#31 comment 8086175669), put here by program from that comment */
+  const stays = '按钮上一直留着「!」：有内容没存进去。打开扩展的选项页，最上面列着是哪几条。';
+  assert.ok(text.includes(`几秒后消失；系统允许通知的话，还会发一条通知说原因。\n- ${stays}\n- 中文和英文，跟随浏览器的语言。\n`), 'as a line of its own, after the line about the mark on pages that cannot be scripted');
+  assert.equal(text.split(stays).length - 1, 1, 'said once');
+  /* the English sentence of that answer is for a page that has an English sentence about the mark; this README has none */
+  assert.ok(!/stays on the button/.test(text));
+});
+
+test('README.md says what the extension keeps in the browser: the `storage` row of the table, whole, now with the title and the address of the saves that were not saved (extension#31)', () => {
+  const text = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  /* the user-experience review's words for the row (extension#31 comment 8086481102), put here by program from that
+     comment: what the row said before, and a clause at its end */
+  const keeps = '存 KeepEssence 地址、这个浏览器的名称和凭据、从核心取来的共用规则、排着队的条目，以及没存进去的那几条的标题和地址（你点了「知道了」就删）';
+  assert.ok(text.includes(`\n| \`storage\` | ${keeps} |\n`), 'the row, whole');
+  assert.equal(text.split('| `storage` |').length - 1, 1, 'one row for it');
+  /* and it is what is kept: the list this row names is the one thing this ticket added to what is stored */
+  const store = read('lib/store.ts');
+  assert.deepEqual([...store.slice(store.indexOf('export interface Stored {'), store.indexOf('export const read')).matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]), ['server', 'credential', 'device', 'deviceName', 'meta', 'queue', 'notSaved']);
+});

@@ -4,6 +4,8 @@
 
    - The sentence is put into the page (page.ts). Where a page cannot take it (the browser's own
      pages, the web store) a badge on the button and a system notification say the same words.
+   - A queued save that ended without being saved keeps a line on the options page, and the
+     button keeps the mark "!", until the user has pressed "Got it" on every line (extension#31).
    - "Saved" is said only after the core answered. A save that could not leave, or that the core
      could not answer just now (5xx, 429, or 409 while it still works on the same key), is queued
      in chrome.storage.local and the sentence says so; it goes out later, silently. Only the
@@ -20,10 +22,11 @@ import { imageFrames } from './lib/frames.ts';
 import { fromBase64, prepareImage } from './lib/image.ts';
 import { imageAsLink, menuTarget, MENUS, nameOf, pageProblem, pageRequest, selectionOf, type Entry, type MenuInfo, type NoSave } from './lib/items.ts';
 import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
+import { lineOf, withLine, withoutLine } from './lib/notsaved.ts';
 import { enqueue, flush, onDirect, onReplay, type Ended, type Refusal } from './lib/queue.ts';
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
-import type { Meta, PendingSave, SaveRequest, SaveResult } from './lib/types.ts';
+import type { Meta, NotSaved, PendingSave, SaveRequest, SaveResult } from './lib/types.ts';
 import { grabImage, readSelection, showToast, type ToastOptions } from './page.ts';
 
 const t = (name: string, subs?: string | string[]) => chrome.i18n.getMessage(name, subs) || name;
@@ -63,6 +66,28 @@ const limit = (m: Meta | null, name: keyof typeof LIMITS): number => {
 
 const SHOW_MS: Record<Tone, number> = { saved: 3000, duplicate: 3000, queued: 6000, failed: 6000, ask: ASK_MS };
 const BADGE: Record<Tone, string> = { saved: '✓', duplicate: '✓', queued: '…', failed: '!', ask: '?' };
+/** How long a mark that says one sentence stays on the button. */
+const MARK_MS = 5000;
+
+const markColours = async (on: { tabId?: number }): Promise<void> => {
+  await chrome.action.setBadgeBackgroundColor({ color: '#0B0B0B', ...on });
+  await chrome.action.setBadgeTextColor({ color: '#FFFFFF', ...on });
+};
+
+/** extension#31. The mark the whole button has while nothing else is being said on it: "!" as long as a save that
+    ended without being saved still has its line on the options page (lib/notsaved.ts), nothing otherwise. It is put
+    there when the lines change and whenever the worker wakes: a browser that starts again has no mark left. A mark
+    that says one sentence (`elsewhere`) stands in its place for its five seconds, on the whole button or on one tab,
+    and then this one is back. */
+async function standing(): Promise<void> {
+  const { notSaved = [] } = await read('notSaved');
+  try {
+    if (notSaved.length) await markColours({});
+    await chrome.action.setBadgeText({ text: notSaved.length ? BADGE.failed : '' });
+  } catch {
+    /* the browser is closing */
+  }
+}
 
 async function toast(tabId: number | undefined, o: ToastOptions): Promise<boolean> {
   if (tabId == null) return false;
@@ -78,10 +103,12 @@ async function toast(tabId: number | undefined, o: ToastOptions): Promise<boolea
 async function elsewhere(tabId: number | undefined, tone: Tone, text: string): Promise<void> {
   const on = tabId != null ? { tabId } : {};
   try {
-    await chrome.action.setBadgeBackgroundColor({ color: '#0B0B0B', ...on });
-    await chrome.action.setBadgeTextColor({ color: '#FFFFFF', ...on });
+    await markColours(on);
     await chrome.action.setBadgeText({ text: BADGE[tone], ...on });
-    setTimeout(() => void chrome.action.setBadgeText({ text: '', ...on }).catch(() => {}), 5000);
+    /* Its time over, the button says what it said before. A tab's own mark is taken away, not set to '': an empty
+       mark of the tab's own would hide the whole button's "!" on that tab (extension#31). The whole button's goes
+       back to the mark that stays. */
+    setTimeout(() => void (tabId != null ? chrome.action.setBadgeText({ tabId }).catch(() => {}) : standing()), MARK_MS);
   } catch {
     /* the tab is gone */
   }
@@ -186,9 +213,30 @@ const gaveUp = (tabId: number | undefined, entry: PendingSave) => {
   return say(tabId, 'failed', name ? t('gave_up_busy', name) : t('gave_up_busy_unnamed'));
 };
 
+let lines: Promise<unknown> = Promise.resolve();
+/** extension#31. One change to the stored lines at a time; this worker is the only one that writes them (the options
+    page asks for a line to be taken away with a message), so a line that is added while another is taken away is
+    not lost. */
+function withLines(change: (lines: NotSaved[]) => NotSaved[]): Promise<void> {
+  const next = lines.then(async () => {
+    const { notSaved = [] } = await read('notSaved');
+    const out = change(notSaved);
+    if (out !== notSaved) await write({ notSaved: out });
+  });
+  lines = next.catch(() => {});
+  return next;
+}
+
 /** A queued save ended without being saved: never quietly. Nobody may be looking at the page it came from by now,
-    so it is said where a page cannot show it (the mark on the button and a system notification). */
-const ended = (x: Ended, server: string) => (x.gaveUp ? gaveUp(undefined, x.entry) : tell(undefined, { type: 'failed', reason: x.reason }, server));
+    so it is said where a page cannot show it (the mark on the button and a system notification).
+    extension#31: the mark leaves after five seconds and the notification soon after, so the save also keeps a line
+    on the options page, written before anything is said (lib/notsaved.ts says which saves and what is kept). A line
+    that could not be written does not keep the save from being said. */
+const ended = async (x: Ended, server: string): Promise<void> => {
+  const line = lineOf(x, Date.now());
+  if (line) await withLines((kept) => withLine(kept, line)).catch(() => {});
+  return x.gaveUp ? gaveUp(undefined, x.entry) : tell(undefined, { type: 'failed', reason: x.reason }, server);
+};
 
 /** Sends what is waiting, silently. Only a save that ended without being saved is spoken about. */
 async function flushQueue(): Promise<void> {
@@ -426,11 +474,22 @@ chrome.commands.onCommand.addListener((command, tab) => {
 });
 chrome.contextMenus.onClicked.addListener((info, tab) => void menu(info, tab));
 
-chrome.runtime.onMessage.addListener((m: { type?: string; id?: string; save?: boolean } | undefined) => {
+chrome.runtime.onMessage.addListener((m: { type?: string; id?: string; save?: boolean; key?: string } | undefined) => {
   if (m?.type === 'ke-answer' && typeof m.id === 'string') void answered(m.id, m.save === true);
   else if (m?.type === 'ke-flush') void flushQueue(); // the options page: just connected
+  else if (m?.type === 'ke-seen' && typeof m.key === 'string') {
+    const key = m.key; // the options page: "Got it" was pressed on the line of this save (extension#31)
+    void withLines((kept) => withoutLine(kept, key));
+  }
   return false;
 });
+
+/* extension#31: the mark that stays follows the stored lines, whoever changed them (the last line taken away, the
+   lines dropped with the queue when the address is changed), and is put back whenever the worker wakes */
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && 'notSaved' in changes) void standing();
+});
+void standing();
 
 /* what is waiting goes out when the browser is back online, and whenever the worker wakes */
 self.addEventListener('online', () => void flushQueue());

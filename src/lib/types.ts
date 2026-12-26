@@ -84,3 +84,13 @@ export interface PendingSave {
       429, 409, or an answer that is not the core's): it does not wait for the network, nor to be connected. */
   reached?: true;
 }
+
+/** extension#31. What is kept of a save that ended without being saved, for its line on the options page: the title
+    of the page it was pressed on and that page's address (for a link: the link's own address), the save's key (by
+    which the line is taken away), and when it ended. Nothing of what was to be saved is kept: no text, no picture. */
+export interface NotSaved {
+  key: string;
+  title?: string;
+  url?: string;
+  at: number;
+}
