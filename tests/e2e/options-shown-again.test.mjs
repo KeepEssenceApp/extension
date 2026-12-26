@@ -19,11 +19,16 @@
      3  an address typed into the address field and not saved, the keyboard in another field: shown again, the
         typed address is still in the field
      4  what the page asks of what is stored when it is shown again: the lines, they alone, and it writes nothing;
-        the worker is asked to take lines out only when one is to go, and it is the worker that writes
+        the worker is asked to take lines out only when one is to go, and it is the worker that writes; the page
+        follows that writing with the lines alone, and reads nothing more
      5  becoming hidden does nothing, also when a line has had its seven days in the meantime
      6  "Refused…" is said, and a line has had its seven days while the page was not shown: shown again, the line
         is gone from the page and from what is stored and the "!" with it, the page still says "Refused…" beside
         the button "Get another code", and the core was asked for no further code
+     7  "Refused…" is said and "Got it" is pressed on a line, or a line comes: the line goes, or is there, and the
+        page still says "Refused…" beside the button; an address typed and not saved stays; no further code
+     8  after a change of the lines alone, the card of the lines is, to the letter, the card of an options page
+        opened at that moment
 
    Case 6 is what the ticket added after the first commit of this change was read (its comment 8099649216). It
    was written before the script was changed for it, and it was red on the script as that commit left it
@@ -32,6 +37,12 @@
    started connecting again: a new code where "Refused…" had been said, one more code asked of the core, nothing
    pressed. In case 6, as in all the others, the page is told by hand that it is hidden and shown (below): it is
    not a real tab switch, and it does not stand for one.
+
+   What was changed for it: the page follows a change of the lines alone with the lines alone (they are drawn from
+   what they are now), and no longer with all that it does when it is opened. That holds for every such change,
+   whoever made it, so it also holds for "Got it" pressed on a line while "Refused…" is said, which ended in a new
+   code before this ticket as well (case 7). The card of the lines is the one thing on the page that comes from
+   the lines; case 8 holds that the shorter way draws all of it.
 
    That a line whose seven days ended while the page was not shown is gone when it is shown again, also from what
    is stored, and the "!" with the last one, is case 4 of tests/e2e/not-saved-kept.test.mjs, as it was.
@@ -324,6 +335,23 @@ const since = async (from) => ({ codesAsked: codesAsked() - from.codes, theCoreH
 /** the page shown again did the one thing: it read the lines, and nothing else happened anywhere */
 const ONLY_THE_LINES_READ = { codesAsked: 0, theCoreHeard: [], written: [], askedOfWhatIsStored: ['get notSaved'], changed: [] };
 
+/** the card of the lines, whole, as a page's document has it: every element, every text and every attribute */
+const cardWhole = (page) => page.evaluate(() => document.getElementById('not-saved').outerHTML);
+/** The same card on an options page opened at this moment, which is closed again. Only asked for while connected:
+    an options page that is opened while not connected asks for a short code of its own. */
+async function cardOfAPageOpenedNow() {
+  const fresh = await context.newPage();
+  try {
+    await fresh.goto(OPTIONS());
+    await until('the page opened now to show the connection', async () => (await fresh.evaluate(() => document.getElementById('connection').dataset.view)) === 'connected', 15000);
+    await sleep(400); // the lines are drawn before the connection is; the browser has laid them out
+    return await cardWhole(fresh);
+  } finally {
+    await quietly(() => fresh.close());
+    await options.bringToFront();
+  }
+}
+
 before(async () => {
   backend = await startBackend();
   profile = mkdtempSync(join(tmpdir(), 'ke-ext80-'));
@@ -483,7 +511,7 @@ test('an address typed into the address field and not saved, with the keyboard i
 
 /* ---------------------------------------------------------------- 4 */
 
-test('the options page shown again reads the lines from what is stored, them alone, and writes nothing; with no line to go it sends nothing and draws nothing again; with a line that has had its seven days it asks the worker once to take it out, the worker writes, and the page then follows that change as it follows every change of what is stored (extension#80; a clock the case gives, no waiting)', T, async () => {
+test('the options page shown again reads the lines from what is stored, them alone, and writes nothing; with no line to go it sends nothing and draws nothing again; with a line that has had its seven days it asks the worker once to take it out, the worker writes, and the page follows that change of the lines with the lines alone: it reads nothing more (extension#80; a clock the case gives, no waiting)', T, async () => {
   await connected();
   const T1 = Date.now();
   const first = { key: 'made-up-80-read-first', title: '编造的先到期的一页', url: 'https://example.com/shown-again/first?step=2#part-3', at: T1 - SEVEN_DAYS + 1 };
@@ -516,9 +544,11 @@ test('the options page shown again reads the lines from what is stored, them alo
     await keeps('and gone from what is stored', [second.key]);
     await sleep(WELL_PAST);
     found.aLineToGo = { ...(await since(from)), kept: (await kept()).map((l) => l.key), mark: await mark() };
-    /* in this order: the lines read by themselves; the worker asked, once; the worker's writing is a change of what
-       is stored, which the page follows as it follows every such change (`init`: the address, then all it shows) */
-    assert.deepEqual(found.aLineToGo.askedOfWhatIsStored, ['get notSaved', 'message ke-tidy', 'get server', 'get credential,device,deviceName,queue,notSaved'], 'what the page read and sent, in its order');
+    /* in this order: the lines read by themselves; the worker asked, once. The worker's writing is a change of the
+       lines alone, which the page follows with the lines alone: they are handed to it with the change, and it reads
+       nothing more. (Before the second commit of this ticket it went on with all that it does when it is opened,
+       and two more readings stood here: 'get server', 'get credential,device,deviceName,queue,notSaved'.) */
+    assert.deepEqual(found.aLineToGo.askedOfWhatIsStored, ['get notSaved', 'message ke-tidy'], 'what the page read and sent, in its order');
     assert.ok(!found.aLineToGo.askedOfWhatIsStored.some((x) => /^(set|remove|clear) /.test(x)), 'the page wrote nothing: it is the worker that takes the line out');
     assert.deepEqual(found.aLineToGo.changed, ['notSaved'], 'one change of what is stored: the lines');
     assert.deepEqual([found.aLineToGo.kept, found.aLineToGo.mark, found.aLineToGo.codesAsked, found.aLineToGo.theCoreHeard], [[second.key], '!', 0, []], 'a line is left, so the mark stays; the core heard nothing');
@@ -623,5 +653,125 @@ test('"Refused…" is said, and a line has had its seven days while the page was
     await clockAt(null);
     await inWorker(() => chrome.storage.local.remove('notSaved'));
     assert.deepEqual(await shownAsItIs(), ['visible', false], 'the browser\'s own two properties again');
+  }
+});
+
+/* ---------------------------------------------------------------- 7 */
+
+test('"Refused…" is said and the lines change, they alone: "Got it" is pressed on a line and the line goes, a line comes and is there; the page still says "Refused…" beside the button to get another code, an address typed and not saved is still in its field, and the core was asked for no further code and heard nothing (extension#80; before, and in v1.4.1 too, "Got it" ended in a new code)', T, async () => {
+  const TYPED = 'https://example.com/typed-and-not-saved-80-got-it';
+  const address = options.locator('#server');
+  const T1 = Date.now();
+  const first = { key: 'made-up-80-got-it-first', title: '编造的要点掉的一页', url: 'https://example.com/got-it/first?step=2#part-3', at: T1 - DAY };
+  const second = { key: 'made-up-80-got-it-second', url: 'https://example.com/got-it/second?step=2#part-3', at: T1 - DAY };
+  const third = { key: 'made-up-80-got-it-third', title: '编造的后来的一页', url: 'https://example.com/got-it/third', at: T1 };
+  const was = await address.inputValue();
+  const found = {};
+  let opened = false;
+  try {
+    /* a code waits and two lines are there; the code is refused */
+    const code = await aWaitingCode();
+    await seed([first, second]);
+    await shows('two lines', lines(row('编造的要点掉的一页', first.url), row('https://example.com/got-it/second', second.url)));
+    await marked('the mark', '!');
+    assert.equal((await backend.deny(code)).status, 204, 'the core took the refusal');
+    await saying('refused');
+    /* an address is typed over the one that is there and not saved, as in case 3 */
+    await options.locator('#advanced > summary').click();
+    opened = true;
+    await address.fill('');
+    await address.pressSequentially(TYPED);
+    await options.locator('#name').focus();
+    const before = await side();
+    assert.deepEqual(before, ended(code, 'refused'), 'the page says that the code was refused');
+
+    /* "Got it" on the first line */
+    let from = await fromNow();
+    await options.locator('#not-saved-list li button').first().click();
+    await shows('the line that was pressed gone', lines(row('https://example.com/got-it/second', second.url)));
+    await keeps('and gone from what is stored', [second.key]);
+    await sleep(WELL_PAST);
+    found.gotIt = { before, after: await side(), inTheFieldAfter: await address.inputValue(), storedAddress: (await stored('server')) ?? null, mark: await mark(), ...(await since(from)) };
+    assert.deepEqual(
+      { after: found.gotIt.after, codesAsked: found.gotIt.codesAsked, inTheFieldAfter: found.gotIt.inTheFieldAfter },
+      { after: before, codesAsked: 0, inTheFieldAfter: TYPED },
+      '"Refused…" and the button to get another code are as they were; no further POST /v1/device-codes; the typed address is still in the field',
+    );
+    assert.deepEqual([found.gotIt.theCoreHeard, found.gotIt.storedAddress, found.gotIt.mark], [[], null, '!'], 'the core heard nothing, no address was saved, and a line is left, so the mark stays');
+    /* the page asked the worker, and read nothing from what is stored: the lines came with the change */
+    assert.deepEqual([found.gotIt.askedOfWhatIsStored, found.gotIt.changed], [['message ke-seen'], ['notSaved']], 'the worker was asked once and wrote the lines; the page read nothing and wrote nothing');
+    assert.ok(found.gotIt.written.length > 0 && found.gotIt.written.every((w) => / in #not-saved(-line|-next|-list)?$/.test(w)), `written into the document: the card of the lines, and nothing else: ${JSON.stringify(found.gotIt.written)}`);
+
+    /* a line comes: the lines are written with one more, as the worker writes them when a save ends without being
+       saved (here by the page that stands aside) */
+    from = await fromNow();
+    await seed([second, third]);
+    await shows('the line that came', lines(row('https://example.com/got-it/second', second.url), row('编造的后来的一页', third.url)));
+    await sleep(WELL_PAST);
+    found.aLineCame = { before, after: await side(), inTheFieldAfter: await address.inputValue(), ...(await since(from)) };
+    assert.deepEqual(
+      { after: found.aLineCame.after, codesAsked: found.aLineCame.codesAsked, inTheFieldAfter: found.aLineCame.inTheFieldAfter },
+      { after: before, codesAsked: 0, inTheFieldAfter: TYPED },
+      '"Refused…" and the button to get another code are as they were; no further POST /v1/device-codes; the typed address is still in the field',
+    );
+    assert.deepEqual([found.aLineCame.theCoreHeard, found.aLineCame.askedOfWhatIsStored, found.aLineCame.changed], [[], [], ['notSaved']], 'the core heard nothing; the page read nothing, sent nothing and wrote nothing');
+    assert.deepEqual(await wouldNotify(), [], 'nothing is handed to a notification');
+  } finally {
+    console.log(`# found, "Refused…" said and the lines changed, they alone ("Got it" pressed; a line came), interface ${lang}: ${JSON.stringify(found)}`);
+    /* the field as it was, the card closed again, no lines */
+    await address.fill(was);
+    if (opened) await options.locator('#advanced > summary').click();
+    await inWorker(() => chrome.storage.local.remove('notSaved'));
+    await shows('no card', NO_LINES);
+    await marked('no mark', '');
+  }
+});
+
+/* ---------------------------------------------------------------- 8 */
+
+test('after a change of the lines alone, everything on the page that comes from the lines is as on an options page opened at that moment: the card, whole (shown or not, its heading, the small line under it, each line with its text, its link or none, its note when it is cut, and its button), to the letter; the page read nothing from what is stored for it (extension#80; the shorter way draws all that the long way drew)', T, async () => {
+  await connected();
+  const at = Date.now() - DAY;
+  const titled = { key: 'made-up-80-whole-titled', title: '编造的有标题的一页', url: 'https://example.com/whole/titled?step=2#part-3', at };
+  const long = { key: 'made-up-80-whole-long', title: `编造的标题很长的一页 ${'a made-up word '.repeat(30)}end`, url: 'https://example.com/whole/long', at };
+  const address = { key: 'made-up-80-whole-address', url: 'https://example.com/whole/address-only?step=2#part-3', at };
+  const neither = { key: 'made-up-80-whole-neither', at };
+  const found = [];
+  /* one change of the lines alone, made by `step`; then the card here and on a page opened now */
+  const compared = async (what, step, wantedKeys, asked) => {
+    const from = await fromNow();
+    await step();
+    await keeps(`${what}: what is stored`, wantedKeys);
+    await sleep(WELL_PAST);
+    const happened = await since(from);
+    const here = await cardWhole(options);
+    const opened = await cardOfAPageOpenedNow();
+    found.push({ what, same: here === opened, letters: here.length, askedOfWhatIsStored: happened.askedOfWhatIsStored, changed: happened.changed, theCoreHeard: happened.theCoreHeard });
+    assert.deepEqual([happened.changed, happened.askedOfWhatIsStored, happened.theCoreHeard, happened.codesAsked], [['notSaved'], asked, [], 0], `${what}: one change, of the lines alone; the page read nothing from what is stored; the core heard nothing`);
+    assert.equal(here, opened, `${what}: the card is, to the letter, the card of an options page opened now`);
+    return here;
+  };
+  try {
+    /* four lines come: a title, a title too long for its line, an address alone, neither */
+    let card = await compared('four lines came', () => seed([titled, long, address, neither]), [titled.key, long.key, address.key, neither.key], []);
+    assert.ok(!/<section[^>]* hidden/.test(card) && card.split('<li>').length - 1 === 4 && card.split(' href="').length - 1 === 3, 'the card is shown, with four lines, three of them links');
+    assert.equal(card.split(' title="').length - 1, 1, 'the line that is cut has its note, and no other line has one');
+    /* "Got it" on the first */
+    card = await compared('"Got it" was pressed on the first line', () => options.locator('#not-saved-list li button').first().click(), [long.key, address.key, neither.key], ['message ke-seen']);
+    assert.equal(card.split('<li>').length - 1, 3);
+    /* only the line that is no link is left: the small line under the heading is the shorter sentence */
+    const withLinks = /<p id="not-saved-next"[^>]*>([^<]*)</.exec(card)?.[1] ?? '';
+    card = await compared('the lines with a link went', () => seed([neither]), [neither.key], []);
+    const without = /<p id="not-saved-next"[^>]*>([^<]*)</.exec(card)?.[1] ?? '';
+    assert.ok(withLinks.length > 0 && without.length > 0 && without !== withLinks && card.split(' href="').length - 1 === 0, 'the other small line, and no link');
+    /* the lines are taken away altogether, as they go with the queue: the change has no lines */
+    card = await compared('the lines were taken away', () => aside.evaluate(() => chrome.storage.local.remove('notSaved')), [], []);
+    assert.ok(/<section[^>]* hidden/.test(card) && card.split('<li>').length - 1 === 0, 'no card');
+    assert.deepEqual(await wouldNotify(), [], 'nothing is handed to a notification');
+  } finally {
+    console.log(`# found, the card of the lines after a change of the lines alone, beside the card of an options page opened at that moment, interface ${lang}: ${JSON.stringify(found)}`);
+    await inWorker(() => chrome.storage.local.remove('notSaved'));
+    await shows('no card', NO_LINES);
+    await marked('no mark', '');
   }
 });
