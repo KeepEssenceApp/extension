@@ -483,3 +483,166 @@ test('the options page opened anew while the answer to "Disconnect" is out: the 
     await tidy(h);
   }
 });
+
+/* ---------------------------------------------------------------- how wide the button is (extension#66) */
+
+/* extension#66. With the longer word the button grew, and the hint to its right moved sideways for as long as the
+   answer was out (measured on main: 28.875 px in English, 36.39 px in Chinese), and back afterwards. Now the button
+   is as wide as the wider of its two words whichever it says, so nothing beside it moves. The width is not a number
+   anybody wrote: both words stand in the button, from the catalogue, on lines of no height that are not drawn and
+   not read out (src/options.css), and the button takes the widest. The case reads where things stand as the browser
+   reports it, what the stylesheet put in the button, and what the browser's own accessibility tree has for it. */
+
+/** Where the button and the hint to its right stand, and how high the card is, as the browser reports it. */
+const stands = () =>
+  options.evaluate(() => {
+    const b = document.getElementById('disconnect');
+    const hint = b.nextElementSibling;
+    const r = b.getBoundingClientRect();
+    const h = hint.getBoundingClientRect();
+    return {
+      button: { left: r.left, top: r.top, width: r.width, height: r.height },
+      hint: { left: h.left, top: h.top, width: h.width, height: h.height, isTheHint: hint.matches('span.hint[data-i18n="opt_disconnect_hint"]') },
+      card: document.getElementById('connection').getBoundingClientRect().height,
+    };
+  });
+
+/** What the stylesheet puts into a button besides its word: before it and after it. */
+const parts = (selector) =>
+  options.locator(selector).evaluate((b) =>
+    ['::before', '::after'].map((which) => {
+      const s = getComputedStyle(b, which);
+      return s.content === 'none' ? 'none' : { content: s.content, display: s.display, height: s.height, visibility: s.visibility, whiteSpace: s.whiteSpace };
+    }),
+  );
+
+/** How wide a button of the same kind is with these words alone: made beside the button but out of the page's flow
+    and not drawn, measured, and taken away again. It has no id, so nothing that is written for "Disconnect" reaches it. */
+const alone = (words) =>
+  options.evaluate((words) => {
+    const off = document.createElement('div');
+    off.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden';
+    document.getElementById('disconnect').parentElement.append(off);
+    const widths = words.map((w) => {
+      const probe = document.createElement('button');
+      probe.className = 'ghost';
+      probe.textContent = w;
+      off.append(probe);
+      return probe.getBoundingClientRect().width;
+    });
+    off.remove();
+    return widths;
+  }, words);
+
+/** What the browser's own accessibility tree has for the button: what it is called, and every text that stands
+    under it (each once). This is what is read out. */
+async function readOut(cdp) {
+  const { result } = await cdp.send('Runtime.evaluate', { expression: "document.getElementById('disconnect')" });
+  const { node } = await cdp.send('DOM.describeNode', { objectId: result.objectId });
+  const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+  const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+  const button = nodes.find((n) => n.backendDOMNodeId === node.backendNodeId && !n.ignored);
+  if (!button) return null;
+  const under = new Set();
+  const walk = (n) => {
+    for (const c of n.childIds ?? []) {
+      const child = byId.get(c);
+      if (!child) continue;
+      if (child.name?.value) under.add(child.name.value);
+      walk(child);
+    }
+  };
+  walk(button);
+  return { role: button.role?.value, name: button.name?.value, under: [...under] };
+}
+
+const near = (a, b) => Math.abs(a - b) < 0.02; // a fiftieth of a pixel: the browser lays out in 64ths
+
+test('the options page, the button "Disconnect" is as wide as the wider of its two words whichever it says: the hint to its right stands where it stood before the press, while the answer is out and after it is back; the width follows the words and is no written number; the other word is not read out and not found as text; no other button is touched (extension#66)', T, async () => {
+  let h, cdp;
+  try {
+    await connected();
+    cdp = await context.newCDPSession(options);
+    const build = { own: await word('opt_disconnect'), waiting: await word('opt_disconnecting') };
+    assert.deepEqual(build, WORDS[lang], 'the words of this build are the settled ones');
+    const [own, waiting] = await alone([build.own, build.waiting]);
+    const wider = Math.max(own, waiting);
+    const others = await options.locator('button:not(#disconnect)').evaluateAll((all) => all.map((b) => b.id || b.className || 'a button'));
+
+    /* before the press */
+    const before = { button: await theButton(), stands: await stands(), parts: await parts('#disconnect'), readOut: await readOut(cdp), text: await options.locator('#disconnect').innerText() };
+
+    /* pressed, and the answer is kept: a page will answer 401 in the core's place, so the core is never asked */
+    h = hold({ back: true, page: true });
+    const at = await press(h);
+    const kept = { button: await theButton(), stands: await stands(), parts: await parts('#disconnect'), readOut: await readOut(cdp), text: await options.locator('#disconnect').innerText() };
+
+    /* the answer is back: the button has its own word again (the line "Not disconnected…" has come under the row) */
+    const ms = await letGo(h, at);
+    const back = { button: await theButton(), stands: await stands(), readOut: await readOut(cdp) };
+
+    /* a word that is longer still (the second word, twice), put where the stylesheet has the second word, by a rule
+       this case adds to the page and takes away again: the button follows it. The repository has no way to build with
+       a third catalogue, so this is how the case shows that the width comes from the words the button holds. */
+    const MADE_UP = build.waiting + build.waiting;
+    const [madeUp] = await alone([MADE_UP]);
+    let longer, again;
+    try {
+      await options.evaluate((w) => {
+        const rule = document.createElement('style');
+        rule.id = 'made-up-66';
+        rule.textContent = `#disconnect::after { content: ${JSON.stringify(w)} / ""; }`;
+        document.head.append(rule);
+      }, MADE_UP);
+      longer = { stands: await stands(), readOut: await readOut(cdp), text: await options.locator('#disconnect').innerText() };
+    } finally {
+      await options.evaluate(() => document.getElementById('made-up-66')?.remove());
+    }
+    again = { stands: await stands() };
+
+    const untouched = await options.locator('button:not(#disconnect)').evaluateAll((all) => all.map((b) => ['::before', '::after'].map((which) => getComputedStyle(b, which).content)));
+    console.log(
+      `# found, how wide the button "Disconnect" is, interface ${lang}: alone "${build.own}" ${own} px, "${build.waiting}" ${waiting} px; the button ${before.stands.button.width} px before the press, ${kept.stands.button.width} px while the answer was kept, ${back.stands.button.width} px after it; the hint's left edge ${before.stands.hint.left}, ${kept.stands.hint.left}, ${back.stands.hint.left}; its parts ${JSON.stringify(before.parts)}; read out ${JSON.stringify([before.readOut, kept.readOut, back.readOut])}; with the made-up word (${madeUp} px alone) the button ${longer.stands.button.width} px, the hint's left edge ${longer.stands.hint.left}; ${others.length} other buttons (${others.join(', ')}); let go ${ms} ms after the press`,
+    );
+
+    /* the button says one word at a time, as before */
+    assert.deepEqual([before.button, kept.button, back.button], [says('own'), says('waiting'), says('own')]);
+    assert.ok(before.stands.hint.isTheHint, 'what stands right of the button is the hint about disconnecting');
+
+    /* nothing moved: the button, the hint and the card are where and as large as they were, to what the browser reports */
+    assert.deepEqual(kept.stands, before.stands, 'while the answer is out, everything stands where it stood before the press');
+    assert.deepEqual({ ...back.stands, card: 0 }, { ...before.stands, card: 0 }, 'and after the answer is back (the card is higher by the line that has come under the row)');
+    assert.ok(back.stands.card > before.stands.card, 'the line "Not disconnected…" has come');
+
+    /* as wide as the wider word, and that is not the width its own word alone would give it */
+    assert.ok(!near(own, waiting), `the two words are not equally wide (${own} px and ${waiting} px), or this case would hold nothing`);
+    assert.ok(near(before.stands.button.width, wider), `the button is as wide as the wider word alone: ${before.stands.button.width} px, ${wider} px`);
+
+    /* both words stand in the button, from the catalogue of this build, on lines of no height that are not drawn */
+    const part = (w) => ({ content: `${JSON.stringify(w)} / ""`, display: 'block', height: '0px', visibility: 'hidden', whiteSpace: 'nowrap' });
+    assert.deepEqual(before.parts, [part(build.own), part(build.waiting)]);
+    assert.deepEqual(kept.parts, before.parts, 'whichever word the button says');
+
+    /* what is read out and what is found as text is the one word the button says */
+    assert.deepEqual([before.readOut, kept.readOut, back.readOut], [build.own, build.waiting, build.own].map((w) => ({ role: 'button', name: w, under: [w] })));
+    assert.deepEqual([before.text, kept.text], [build.own, build.waiting]);
+
+    /* the width follows the word: with a longer one where the second word is, the button is as wide as that one, the
+       hint is pushed from its place (to the right, or onto the next line where the row is too short), and the word
+       is still not read out; without it everything is back */
+    assert.ok(madeUp > wider + 20, `the made-up word is longer: ${madeUp} px alone`);
+    assert.ok(near(longer.stands.button.width, madeUp), `the button follows the longer word: ${longer.stands.button.width} px, ${madeUp} px`);
+    assert.notEqual(longer.stands.hint.left, back.stands.hint.left, 'and what stands to its right is pushed from its place');
+    assert.deepEqual(longer.readOut, { role: 'button', name: build.own, under: [build.own] });
+    assert.equal(longer.text, build.own);
+    assert.deepEqual(again.stands, back.stands, 'the made-up rule is gone, and everything stands as before it');
+
+    /* only this button: every other button of the page has nothing put before or after its word */
+    assert.ok(others.length >= 4 && others.includes('server-save') && others.includes('again'), `the other buttons of the page, two of the same kind among them: ${others.join(', ')}`);
+    assert.deepEqual(untouched, others.map(() => ['none', 'none']));
+    assert.deepEqual(await wouldNotify(), []);
+  } finally {
+    await cdp?.detach().catch(() => {});
+    await tidy(h);
+  }
+});
