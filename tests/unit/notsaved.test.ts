@@ -117,7 +117,9 @@ test('the head of the lines and the word on their button are in both locale file
 
 test('the options page: the lines stand in a card of their own above the connection, the head counts them, each line has the button with its word, and a link opens in a new tab (extension#31)', () => {
   const html = read('options.html');
-  const block = '  <section class="card" id="not-saved" hidden>\n    <p id="not-saved-line"></p>\n    <ul id="not-saved-list" aria-labelledby="not-saved-line"></ul>\n  </section>\n';
+  /* extension#71: the sentence that counts the lines is the card's heading (it was a paragraph), and a small line
+     stands between it and the list; the list is named by the heading as it was by the paragraph */
+  const block = '  <section class="card" id="not-saved" hidden>\n    <h2 id="not-saved-line"></h2>\n    <p id="not-saved-next" class="hint"></p>\n    <ul id="not-saved-list" aria-labelledby="not-saved-line"></ul>\n  </section>\n';
   assert.ok(html.includes(block), 'the card, hidden until there is a line, with nothing written in the document');
   assert.ok(html.indexOf(block) < html.indexOf('<section class="card" id="connection"'), 'above the connection: it is there whatever the connection is');
   assert.ok(html.indexOf(block) > html.indexOf('id="images"'), 'under what the page says first');
@@ -134,10 +136,12 @@ test('the options page: the lines stand in a card of their own above the connect
   assert.ok(!/write\(\{[^}]*notSaved/.test(options), 'the page never writes the lines itself');
   assert.ok(options.includes("|| 'notSaved' in changes)) void init();"), 'the page follows the stored lines');
   assert.ok(options.includes("const stored = await read('credential', 'device', 'deviceName', 'queue', 'notSaved');"));
-  /* no words of the page's own about them: nothing to hover and no label; a button is described by its own line's
-     text, and the list is named by its head */
+  /* no words of the page's own about a line and no label; a button is described by its own line's text, and the
+     list is named by its head. extension#71: there is now one thing to hover, the browser's own tooltip of a line
+     that is cut, and it says that line's own text (held in the cases of extension#71 below); before, there was
+     nothing to hover. The small line under the head is about what to do with the lines, in the catalogue's words. */
   const shown = options.slice(options.indexOf('function notSaved('), options.indexOf('/* ---------------------------------------------------------------- the address */'));
-  assert.ok(shown.length > 200 && !/\.title\s*=|aria-label\b(?!ledby)|placeholder/.test(shown) && !/\bt\('(?!opt_not_saved'|opt_not_saved_seen'|opt_not_saved_untitled')/.test(shown), 'nothing is said about a line but its own text, the head, the word on the button, and the words of a line that has no text of its own (extension#69)');
+  assert.ok(shown.length > 200 && !/\.title\s*=|aria-label\b(?!ledby)|placeholder/.test(shown) && !/\bt\('(?!opt_not_saved'|opt_not_saved_seen'|opt_not_saved_untitled'|opt_not_saved_next'|opt_not_saved_next_nolink')/.test(shown), 'nothing is said about a line but its own text, the head, the word on the button, the words of a line that has no text of its own (extension#69), and the small line under the head, in one of its two wordings (extension#71)');
   assert.ok(shown.includes("seen.setAttribute('aria-describedby', name.id);"), 'a button is described by its own line');
   assert.ok(!/aria-label=|\btitle=/.test(html.slice(html.indexOf(block), html.indexOf(block) + block.length)), 'the card has no label of its own in the document');
 });
@@ -226,7 +230,7 @@ test('the words of such a line are in both locale files word for word, one entry
     assert.deepEqual(Object.keys(messages.opt_not_saved_untitled ?? {}), ['message'], `${locale}: the message and nothing else`);
     assert.ok(!/[$<>&]/.test(messages.opt_not_saved_untitled?.message ?? '$'), `${locale}: it takes nothing and is plain text`);
     const keys = Object.keys(messages);
-    assert.deepEqual(keys.filter((key) => key.startsWith('opt_not_saved')), ['opt_not_saved', 'opt_not_saved_seen', 'opt_not_saved_untitled'], `${locale}: the three entries of the lines, in this order`);
+    assert.deepEqual(keys.filter((key) => key.startsWith('opt_not_saved')), ['opt_not_saved', 'opt_not_saved_seen', 'opt_not_saved_untitled', 'opt_not_saved_next', 'opt_not_saved_next_nolink'], `${locale}: the three entries of the lines, in this order, and after them the two of the small line under the head (extension#71)`);
     assert.equal(keys[keys.indexOf('opt_not_saved_seen') + 1], 'opt_not_saved_untitled', `${locale}: right after the word on the button`);
     for (const [key, words] of Object.entries(NOT_SAVED_WORDS)) assert.equal(messages[key]?.message, words[locale], `${locale} ${key}: as it was`);
   }
@@ -240,9 +244,9 @@ test('the options page writes those words only on a line that has no text of its
   const shown = options.slice(options.indexOf('function notSaved('), options.indexOf('/* ---------------------------------------------------------------- the address */'));
   assert.equal(options.split("'opt_not_saved_untitled'").length - 1, 1, 'named in one place');
   assert.ok(shown.includes("name.textContent = text || t('opt_not_saved_untitled');"), 'only where a line has no text of its own');
-  /* exactly three entries of the catalogue are named where the lines are written: the head, the word on the button,
-     and this one; each once */
-  assert.deepEqual([...shown.matchAll(/\bt\('([A-Za-z0-9_]+)'/g)].map((m) => m[1]).sort(), ['opt_not_saved', 'opt_not_saved_seen', 'opt_not_saved_untitled']);
+  /* exactly five entries of the catalogue are named where the lines are written: the head, the word on the button,
+     this one, and the two wordings of the small line under the head (extension#71; before it, three); each once */
+  assert.deepEqual([...shown.matchAll(/\bt\('([A-Za-z0-9_]+)'/g)].map((m) => m[1]).sort(), ['opt_not_saved', 'opt_not_saved_next', 'opt_not_saved_next_nolink', 'opt_not_saved_seen', 'opt_not_saved_untitled']);
   /* a link is made in one place, and only when the line has a web address; every other line is plain text */
   assert.equal(shown.split("document.createElement('a')").length - 1, 1);
   assert.ok(shown.includes("      if (href) {\n        const link = document.createElement('a');\n        link.href = href;\n"), 'a link has the address of its line, and is made only when there is one');
@@ -268,4 +272,106 @@ test('such a save is not sorted out anywhere: the library keeps its line, and th
   assert.deepEqual([...store.slice(store.indexOf('export interface Stored {'), store.indexOf('export const read')).matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]), ['server', 'credential', 'device', 'deviceName', 'meta', 'queue', 'notSaved']);
   const types = read('lib/types.ts');
   assert.ok(types.includes('export interface NotSaved {\n  key: string;\n  title?: string;\n  url?: string;\n  at: number;\n}'), 'the record has the fields it had');
+});
+
+/* ---------------------------------------------------------------- extension#71 */
+
+/* extension#71 (the user-experience review after extension PR #70: extension#31 comment 8088205041; the shorter
+   sentence: its comment 8092098991 on extension PR #76; both the same, byte for byte, in the body of extension#71).
+   On the card of the saves that were not saved: the sentence that counts the lines is the card's heading; under it
+   one small line says what to do next; a line that is cut has the browser's own tooltip. Here: the words, the
+   document, the stylesheet and the places in the script. That the heading and the small line look as the page's
+   other headings and small lines do, which of the two sentences is shown, and that the tooltip is there exactly
+   when a line is cut, at every width of the window, is measured in the browser
+   (tests/e2e/not-saved-lines.test.mjs).
+   The four sentences, put here by program from those comments: */
+const NEXT = {
+  opt_not_saved_next: { zh_CN: '点开标题回到那一页，再存一次。存好了，或者不要了，点「知道了」。', en: 'Open a title to go back to that page and save it again. Once it’s saved, or you no longer want it, press Got it.' },
+  opt_not_saved_next_nolink: { zh_CN: '重新存过了，或者不要了，点「知道了」。', en: 'Once you’ve saved it again, or you no longer want it, press Got it.' },
+};
+const theLinesCode = (options: string) => options.slice(options.indexOf('function notSaved('), options.indexOf('/* ---------------------------------------------------------------- the address */'));
+
+test('the small line under the head is in both locale files word for word, in its two wordings (with a line that is a link, and with none): two entries that take nothing, right after the words of a line that has neither; the English ones have the typographic apostrophe (extension#71)', () => {
+  for (const locale of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+    const keys = Object.keys(messages);
+    const seen = messages.opt_not_saved_seen?.message ?? '';
+    for (const [key, words] of Object.entries(NEXT)) {
+      const message = messages[key]?.message ?? '';
+      assert.equal(message, words[locale], `${locale} ${key}: word for word`);
+      assert.deepEqual(Object.keys(messages[key] ?? {}), ['message'], `${locale} ${key}: the message and nothing else`);
+      assert.ok(message.length > 0 && !/[$<>&'"\\]/.test(message), `${locale} ${key}: it takes nothing, is plain text, and has no straight apostrophe or quotation mark`);
+      /* it names the button by the word that is on it: between corner brackets in Chinese, as its last words in English */
+      assert.ok(locale === 'zh_CN' ? message.endsWith(`\u300C${seen}\u300D\u3002`) : message.endsWith(` ${seen}.`), `${locale} ${key}: ${message}`);
+      assert.equal((message.match(/\u2019/g) ?? []).length, locale === 'en' ? 1 : 0, `${locale} ${key}: one typographic apostrophe in the English one`);
+    }
+    const at = keys.indexOf('opt_not_saved_untitled');
+    assert.deepEqual(keys.slice(at, at + 3), ['opt_not_saved_untitled', 'opt_not_saved_next', 'opt_not_saved_next_nolink'], `${locale}: right after the words of a line that has neither, in this order`);
+    /* the entries beside them are what they were */
+    for (const [key, words] of Object.entries(NOT_SAVED_WORDS)) assert.equal(messages[key]?.message, words[locale], `${locale} ${key}: as it was`);
+    assert.equal(messages.opt_not_saved_untitled?.message, UNTITLED[locale], `${locale} opt_not_saved_untitled: as it was`);
+    /* the wording for a card without a link is the shorter one, and the two end with the same words: it is the
+       other one without the part about opening a title */
+    const [whole, short] = [NEXT.opt_not_saved_next[locale], NEXT.opt_not_saved_next_nolink[locale]];
+    let same = 0;
+    while (same < short.length && whole.at(-1 - same) === short.at(-1 - same)) same++;
+    assert.ok(short.length < whole.length && same >= (locale === 'zh_CN' ? 10 : 30) && same < short.length, `${locale}: the last ${same} characters are the same`);
+  }
+});
+
+test('the options page: the head of the lines is a heading of the kind the card that connects has, the small line stands between it and the list with the class of the page\'s other small lines, and the stylesheet has no rule of its own for either (extension#71)', () => {
+  const html = read('options.html');
+  assert.ok(html.includes('  <section class="card" id="not-saved" hidden>\n    <h2 id="not-saved-line"></h2>\n    <p id="not-saved-next" class="hint"></p>\n    <ul id="not-saved-list" aria-labelledby="not-saved-line"></ul>\n  </section>\n'), 'the heading, the small line, the list named by the heading; nothing written in the document');
+  /* the same element as the heading of the card that connects, which is written by its entry; this one by the script */
+  assert.ok(html.includes('  <section class="card" id="connection" data-view="loading">\n    <h2 data-i18n="opt_connect"></h2>\n'));
+  assert.equal(html.split('<h2').length - 1, 3, 'this heading, the one of the card that connects, and the one over what the extension can see');
+  assert.ok(!html.includes('opt_not_saved'), 'the document names none of the entries: the script writes them');
+  /* the stylesheet: the rule every such heading has and the look of a small line are what they were, and no rule
+     names the new heading or the small line. So neither size nor weight nor colour is written a second time. */
+  const rules = read('options.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(rules.includes('\nh2, summary { margin: 0 0 8px; font-size: var(--ke-size-item); font-weight: 600; }\n'), 'the rule of the headings, as it was');
+  assert.ok(rules.includes('\n.hint { font-size: var(--ke-size-secondary); color: var(--ke-text-3); }\n'), 'the look of a small line, as it was');
+  assert.ok(!/not-saved-line|not-saved-next/.test(rules), 'no rule of its own for the heading or for the small line');
+  assert.deepEqual([...rules.matchAll(/#not-saved[-\w]*/g)].map((m) => m[0]).filter((name) => name !== '#not-saved-list'), [], 'the only rules of the card are those of its list');
+  assert.ok(!/\[title\b|attr\(/.test(rules), 'nothing about a tooltip in the stylesheet: a stylesheet cannot write one');
+});
+
+test('the options page writes the small line in one place, every time the lines are written, and takes the wording by whether a line is a link: a line is one exactly when it has an address to go to (extension#71)', () => {
+  const options = read('options.ts');
+  const shown = theLinesCode(options);
+  assert.ok(shown.includes("  const linked = lines.some((line) => lineShows(line).href !== null);\n  $('not-saved-next').textContent = !lines.length ? '' : linked ? t('opt_not_saved_next') : t('opt_not_saved_next_nolink');\n"), 'no line: nothing; a line that is a link: the whole sentence; none: the shorter one');
+  assert.equal(options.split("'opt_not_saved_next'").length - 1, 1, 'named in one place');
+  assert.equal(options.split("'opt_not_saved_next_nolink'").length - 1, 1, 'named in one place');
+  assert.equal(options.split("'not-saved-next'").length - 1, 1, 'the small line is written in one place');
+  /* the same value the list makes its links of */
+  assert.ok(shown.includes("      const { text, href } = lineShows(line);\n      let name: HTMLElement;\n      if (href) {\n"));
+  assert.ok(read('lib/notsaved.ts').includes('  const href = web(line.url) ? line.url : null;\n'), 'an address to go to: a web address, or none');
+  /* in the same pass as the head and the list: after the lines are found to have changed, before the list is built */
+  const [changed, head, small, list] = [shown.indexOf('  if (now === listed) return;\n'), shown.indexOf("  $('not-saved-line').textContent = "), shown.indexOf("  $('not-saved-next').textContent = "), shown.indexOf('  list.replaceChildren(\n')] as const;
+  assert.ok(changed > 0 && changed < head && head < small && small < list, `${changed} ${head} ${small} ${list}`);
+});
+
+test('a line that is cut gets the browser\'s own tooltip, and it says the line\'s own text: set in one place from the text of the line itself, taken away from a line that is not cut, and looked at again whenever the lines are written and whenever the list changes its size (extension#71)', () => {
+  const options = read('options.ts');
+  const shown = theLinesCode(options);
+  const tips = /\nfunction tips\(\): void \{\n[\s\S]*?\n\}\n/.exec(options)?.[0] ?? '';
+  assert.ok(tips.length > 100 && shown.includes(tips), 'with the code of the lines');
+  /* what it says: the text of the element it is set on. Nothing else that is kept of the save is named there */
+  assert.ok(tips.includes("    if (cutOnes.has(name)) name.setAttribute('title', name.textContent ?? '');\n    else name.removeAttribute('title');\n"), 'the whole of what the line shows, or no tooltip at all');
+  assert.ok(!/\bline\b|lineShows|\burl\b|href|request|stored|read\(/.test(tips), 'not the address that is kept, nor anything else of the save');
+  assert.equal(options.split("'title'").length - 1, 2, 'the attribute is named in those two places and nowhere else in the page\'s script');
+  assert.equal(options.split('setAttribute(').length - 1, 2, 'the page sets two attributes: this one, and what a button is described by');
+  assert.ok(!/\.title\s*=/.test(options), 'and it is set in no other way');
+  /* every line is asked before any is written to */
+  assert.ok(tips.indexOf('const cutOnes = new Set(names.filter((name) => cut(name)));') > 0 && tips.indexOf('const cutOnes') < tips.indexOf('for (const name of names) {'));
+  /* when: after the list is built, and whenever the list is given another size (a window made wider or narrower, a
+     card that comes into view) */
+  const built = shown.slice(0, shown.indexOf('\n}\n'));
+  assert.ok(built.indexOf('  list.replaceChildren(\n') > 0 && built.indexOf('  list.replaceChildren(\n') < built.indexOf('\n  tips();\n'), 'after the lines are built');
+  assert.equal(options.split('tips()').length - 1, 2, 'declared once, called once by name');
+  assert.ok(options.includes("\nnew ResizeObserver(tips).observe($('not-saved-list'));\n"), 'and by the observer of the list\'s size');
+  assert.equal(options.split('ResizeObserver').length - 1, 1, 'one observer, of one element');
+  assert.ok(!/addEventListener\('(resize|mouse|pointer)/.test(options), 'not by listening to the window or to the pointer');
+  /* nothing about it in the document */
+  assert.ok(!/\btitle=/.test(read('options.html').replace(/<title[^>]*>/, '')), 'no tooltip is written in the document');
 });

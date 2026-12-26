@@ -68,6 +68,8 @@
   "opt_not_saved": { "message": "有 $1 条没存进去：" },
   "opt_not_saved_seen": { "message": "知道了" },
   "opt_not_saved_untitled": { "message": "一条没有标题的内容" },
+  "opt_not_saved_next": { "message": "点开标题回到那一页，再存一次。存好了，或者不要了，点「知道了」。" },
+  "opt_not_saved_next_nolink": { "message": "重新存过了，或者不要了，点「知道了」。" },
   "opt_advanced": { "message": "自己架设的 KeepEssence" },
   "opt_server_label": { "message": "KeepEssence 地址" },
   "opt_server_hint": { "message": "自己架设的才需要改。改地址时浏览器会问一次是否允许扩展访问它；改了要重新接入，排着队的条目不会带过去。" },

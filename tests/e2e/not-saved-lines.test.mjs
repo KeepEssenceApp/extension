@@ -28,9 +28,26 @@
      9  the line of such a save: opening the options page alone (loaded again; a second one) leaves the line and
         the mark; the worker started again puts the mark back; only "Got it" takes them away (extension#69)
 
+   extension#71 (the user-experience review after extension#31 was merged): the sentence that counts the lines is
+   the card's heading, one small line under it says what to do next, and a line that is cut has the browser's own
+   tooltip, which says the whole of what the line shows.
+
+    10  the heading: the same sentence, with the size and the weight of the heading of the card that connects
+        (compared with that element, not with a number), and the list is still named by it; the small line: the
+        settled sentence byte for byte, looking as a small line that was there before; no line: no card, both empty
+    11  which sentence the small line says: the one about opening a title only while a line is a link, the shorter
+        one while none is; it changes both ways on the page as it stands
+    12  the tooltip: on a line that is cut, the line's own text whole (the title of a line that shows a title, not
+        its address; the address of a line that shows its address); none on a line that fits; the buttons are given
+        to assistive technology as before
+    13  the tooltip follows the window: wide, narrow, wide, narrow; and one pixel at a time across the place where
+        each line starts to fit (found at run time), a line has it exactly when its text is wider than its box
+
    The words are the user-experience review's (extension#31 comment 7877061454; the English line of 6: extension#13
    comment 7865428585; the line of a save with neither: extension#31 comment 8086175669, the same in the body of
-   extension#69), put here by program from those comments.
+   extension#69; the small line of 10 and 11: extension#31 comment 8088205041 and, the shorter one, the comment
+   8092098991 on extension PR #76, both the same in the body of extension#71), put here by program from those
+   comments.
 
    No system notification can be raised by this file: what the extension would hand to the browser's notifications
    is noted instead of shown (`QUIET`, put in place again before every step in the worker). Made-up titles and
@@ -52,6 +69,12 @@ const WORDS = {
 const QUEUED_BY_ITSELF = { zh: '有 $1 条排着队，会自动存入。', en: '$1 queued, to be saved automatically.' };
 /** extension#69: what the line of a save with neither a title nor an address says */
 const UNTITLED = { zh: '一条没有标题的内容', en: 'An item with no title' };
+/** extension#71: the small line under the head. While a line is a link (it has an address to go to) it says to open
+    a title and save again; while none is, only what the button is for. */
+const NEXT = {
+  link: { zh: '点开标题回到那一页，再存一次。存好了，或者不要了，点「知道了」。', en: 'Open a title to go back to that page and save it again. Once it’s saved, or you no longer want it, press Got it.' },
+  nolink: { zh: '重新存过了，或者不要了，点「知道了」。', en: 'Once you’ve saved it again, or you no longer want it, press Got it.' },
+};
 /** how long a mark that says one sentence stays (src/background.ts, MARK_MS); before extension#31 the "!" of a save
     that was given up left after it too */
 const MARK_MS = 5000;
@@ -187,6 +210,75 @@ const made = (page = options) =>
       return { tag: name.tagName, href: name.getAttribute('href'), target: name.getAttribute('target'), role: name.getAttribute('role'), tabindex: name.getAttribute('tabindex'), describedByItsOwnLine: by === name, parts: li.children.length };
     }),
   );
+
+/* ---------------------------------------------------------------- extension#71: the heading, the small line, the tooltip */
+
+/** the small line under the head, as the page shows it */
+const next = (page = options) =>
+  page.evaluate(() => {
+    const p = document.getElementById('not-saved-next');
+    return { text: p.textContent, seen: p.checkVisibility() };
+  });
+const says = (what, text) => until(what, async () => (await next()).text === text, 10000).catch(async () => assert.equal((await next()).text, text, what));
+
+/** how an element looks, as the browser worked it out: what makes a heading a heading and a small line a small line */
+const LOOK = ['fontSize', 'fontWeight', 'fontStyle', 'fontFamily', 'lineHeight', 'letterSpacing', 'color', 'textTransform', 'textDecorationLine', 'textAlign', 'marginTop', 'marginBottom', 'display'];
+const look = (selector, page = options) =>
+  page.evaluate(
+    ([s, props]) => {
+      const worked = getComputedStyle(document.querySelector(s));
+      return Object.fromEntries(props.map((p) => [p, worked[p]]));
+    },
+    [selector, LOOK],
+  );
+
+/** Of every line: what it shows, the tooltip it has (null: none), and whether its text is wider than the box it has in
+    the line. The last is found with nothing the page's own script uses: a copy of the name is laid out by itself,
+    where nothing cuts it, and its width is compared with the width of the name's box, both as the browser has them,
+    fractions of a pixel included. `whole` is what the browser's whole-pixel widths would say (docs/pitfalls.md: they
+    miss a text that is wider than its box by less than a pixel). */
+const fitting = (page = options) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('#not-saved-list li')].map((li) => {
+      const name = li.firstElementChild;
+      const copy = name.cloneNode(true);
+      copy.removeAttribute('id');
+      copy.removeAttribute('title');
+      copy.style.cssText = 'position:absolute;visibility:hidden;flex:none;width:max-content;min-width:0;overflow:visible;text-overflow:clip;white-space:nowrap;left:0;top:0';
+      li.append(copy);
+      const alone = copy.getBoundingClientRect().width;
+      copy.remove();
+      return { text: name.textContent, tip: name.getAttribute('title'), wider: alone > name.getBoundingClientRect().width, whole: name.scrollWidth > name.clientWidth };
+    }),
+  );
+const tipsOf = async (page = options) => (await fitting(page)).map((l) => l.tip);
+
+/** what the browser's accessibility tree has for the elements a selector finds (as `readOut` reads the buttons) */
+async function given(selector, page = options) {
+  const cdp = await context.newCDPSession(page);
+  try {
+    const { result } = await cdp.send('Runtime.evaluate', { expression: `[...document.querySelectorAll(${JSON.stringify(selector)})]` });
+    const { result: own } = await cdp.send('Runtime.getProperties', { objectId: result.objectId, ownProperties: true });
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const out = [];
+    for (const p of own.filter((x) => /^\d+$/.test(x.name)).sort((a, b) => Number(a.name) - Number(b.name))) {
+      const { node } = await cdp.send('DOM.describeNode', { objectId: p.value.objectId });
+      const found = nodes.find((n) => n.backendDOMNodeId === node.backendNodeId && !n.ignored);
+      out.push(found ? { role: found.role?.value ?? null, name: found.name?.value ?? null, description: found.description?.value ?? null } : null);
+    }
+    return out;
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
+/** every line cleared with its button, the first one each time, until the card is gone */
+async function allCleared() {
+  for (let left = (await card()).rows.length; left > 0; left--) {
+    await gotIt(0);
+    await until('one line fewer', async () => (await card()).rows.length === left - 1, 10000);
+  }
+  await shows('the card gone', NO_LINES);
+}
 
 /** a made-up save as it waits in the queue; the keys are this file's own */
 const madeUp = (name, request, more = {}) => ({ key: `made-up-31-${name}`, request, at: Date.now() - 600000, ...more });
@@ -382,7 +474,13 @@ test('several saves that ended, of both endings, each on its line in the order t
   /* each button is described by what its line is called, and the list is named by its head: no words are added */
   const described = await options.evaluate(() => [...document.querySelectorAll('#not-saved-list li')].map((li) => document.getElementById(li.querySelector('button').getAttribute('aria-describedby')) === li.firstElementChild));
   assert.deepEqual([described, await options.locator('#not-saved-list').getAttribute('aria-labelledby')], [[true, true, true, true], 'not-saved-line']);
-  assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [aria-label], #not-saved [title]').length), 0);
+  /* extension#71: nothing in the card is given a label of its own, as before. Of a tooltip there is exactly one: on
+     the line that is cut (the long address), and it says that line's own text; the three lines that fit have none.
+     Before extension#71 nothing in the card had a tooltip at all. */
+  assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [aria-label]').length), 0);
+  assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [title]').length), 1);
+  assert.deepEqual(await tipsOf(), [null, long, null, null]);
+  assert.equal((await card()).rows[1].text, long, 'the tooltip of the line that is cut is the text of that line');
   /* extension#69: the line of the save with neither is made as the line with a title and no address is made (a span,
      nothing to press), and its button is given to assistive technology the same way: called by its word, described
      by the text of its own line */
@@ -766,4 +864,339 @@ test('the line of a save with neither a title nor an address: opening the option
   await shows('the card gone', NO_LINES);
   await until('the mark gone', async () => (await mark()) === '', 5000);
   assert.deepEqual((await stored('notSaved')) ?? [], []);
+});
+
+/* ---------------------------------------------------------------- 10 */
+
+test('the sentence that counts the lines is the card\'s heading, with the size and the weight of the heading of the card that connects (compared with that element); under it one small line says what to do next, word for word, looking as the small line of the card that connects does; with no line the card is not there and both are empty (extension#71)', T, async () => {
+  await fromTheStart();
+  /* no line: the card is not there, and neither the heading nor the small line has a word */
+  const empty = async () => ({ card: await card(), next: await next(), heading: await options.locator('#not-saved-line').evaluate((h) => ({ tag: h.tagName, seen: h.checkVisibility() })) });
+  const NOTHING = { card: NO_LINES, next: { text: '', seen: false }, heading: { tag: 'H2', seen: false } };
+  assert.deepEqual(await empty(), NOTHING);
+
+  /* two saves that the core refuses: a page with a title and an address, and a selection with a title only */
+  await goOut([
+    madeUp('71-a-page', { kind: 'link', url: 'https://made-up.invalid/71/a-page', title: '编造的一页，七十一', entry: 'toolbar', ...REFUSED }),
+    madeUp('71-a-file', { kind: 'text', text: '编造的一段字，七十一', title: '编造的文件页，七十一', entry: 'context-menu', ...REFUSED }),
+  ]);
+  await shows('two lines', lines(row('编造的一页，七十一', 'https://made-up.invalid/71/a-page'), row('编造的文件页，七十一', null)));
+  await says('the small line', NEXT.link[lang]);
+
+  const heading = await options.evaluate(() => {
+    const [h, small, list] = ['not-saved-line', 'not-saved-next', 'not-saved-list'].map((id) => document.getElementById(id));
+    const box = (el) => el.getBoundingClientRect();
+    return {
+      tag: h.tagName,
+      text: h.textContent,
+      seen: h.checkVisibility(),
+      inTheCard: [...document.getElementById('not-saved').children].map((el) => `${el.tagName}#${el.id}`),
+      oneUnderTheOther: box(h).height > 0 && box(small).height > 0 && box(h).bottom <= box(small).top && box(small).bottom <= box(list).top,
+      thatOfTheCardThatConnects: document.querySelector('#connection > h2').tagName,
+    };
+  });
+  const [mine, connects, aLine] = [await look('#not-saved-line'), await look('#connection > h2'), await look('#not-saved-list li > :first-child')];
+  const small = await options.evaluate(() => {
+    const p = document.getElementById('not-saved-next');
+    return { tag: p.tagName, class: p.className, text: p.textContent, seen: p.checkVisibility(), elementsInIt: p.childElementCount };
+  });
+  const [smallLooks, aSmallLine] = [await look('#not-saved-next'), await look('#view-connected > p.hint')];
+  const told = { heading: await given('#not-saved-line'), list: await given('#not-saved-list') };
+  console.log(`# found, the heading and the small line of the card, interface ${lang}: the heading ${JSON.stringify(heading)}; it looks ${JSON.stringify(mine)}; the heading of the card that connects looks ${JSON.stringify(connects)}; a line of the list looks ${JSON.stringify(aLine)}; the small line ${JSON.stringify(small)} (${Buffer.byteLength(small.text)} bytes) looks ${JSON.stringify(smallLooks)}; the small line of the card that connects looks ${JSON.stringify(aSmallLine)}; as given to assistive technology ${JSON.stringify(told)}`);
+
+  /* the heading: the same sentence as before, in an element of the kind the other card's heading is, looking as it does */
+  assert.deepEqual(heading, { tag: 'H2', text: head(2), seen: true, inTheCard: ['H2#not-saved-line', 'P#not-saved-next', 'UL#not-saved-list'], oneUnderTheOther: true, thatOfTheCardThatConnects: 'H2' });
+  assert.equal(heading.text, await word('opt_not_saved', '2'), 'the words are what they were, the colon too');
+  assert.deepEqual([mine.fontSize, mine.fontWeight], [connects.fontSize, connects.fontWeight], 'the size and the weight of the heading of the card that connects');
+  assert.deepEqual(mine, connects, 'and it looks as that heading does in every other way read here');
+  assert.notEqual(mine.fontWeight, aLine.fontWeight, 'which is not the weight of the page\'s text (a line of the list)');
+  /* the list is still named by it, and it is given as a heading */
+  assert.equal(await options.locator('#not-saved-list').getAttribute('aria-labelledby'), 'not-saved-line');
+  assert.deepEqual(told.heading.map((h) => [h?.role, h?.name]), [['heading', head(2)]]);
+  assert.deepEqual(told.list.map((l) => [l?.role, l?.name]), [['list', head(2)]]);
+
+  /* the small line: the settled sentence, byte for byte, as plain text, with the look of a small line that was
+     there before */
+  assert.deepEqual(small, { tag: 'P', class: 'hint', text: NEXT.link[lang], seen: true, elementsInIt: 0 });
+  assert.equal(Buffer.from(small.text).toString('hex'), Buffer.from(NEXT.link[lang]).toString('hex'));
+  assert.equal(small.text, await word('opt_not_saved_next'));
+  assert.deepEqual(smallLooks, aSmallLine, 'it looks as the small line of the card that connects does');
+  assert.notEqual(smallLooks.color, aLine.color, 'which is not the colour of the page\'s text');
+  assert.notEqual(smallLooks.fontWeight, mine.fontWeight, 'nor the weight of a heading');
+
+  /* one line cleared: the heading counts one; the last one cleared: the card is not there and both are empty again */
+  await gotIt(1);
+  await shows('one line', lines(row('编造的一页，七十一', 'https://made-up.invalid/71/a-page')));
+  assert.equal((await card()).head, await word('opt_not_saved', '1'));
+  assert.deepEqual(await next(), { text: NEXT.link[lang], seen: true });
+  await gotIt(0);
+  await shows('the card gone', NO_LINES);
+  assert.deepEqual(await empty(), NOTHING);
+  await until('the mark gone', async () => (await mark()) === '', 5000);
+});
+
+/* ---------------------------------------------------------------- 11 */
+
+test('the small line says the sentence about opening a title only while a line is a link: with lines none of which is one it says the shorter sentence; it changes when a link arrives and when the last link is cleared with "Got it", on the page as it stands (extension#71)', T, async () => {
+  await fromTheStart();
+  const stamp = await options.evaluate(() => (window.keThisPage = `${performance.timeOrigin}-${Math.random()}`));
+  const fileRow = row('编造的文件页，七十一，其二', null);
+  const bareRow = row(UNTITLED[lang], null);
+  const pageRow = row('编造的第二页，七十一', 'https://made-up.invalid/71/second');
+  const addressRow = row('https://made-up.invalid/71/third', 'https://made-up.invalid/71/third');
+  const seen = [];
+  const note = async (when) => {
+    const { text, seen: there } = await next();
+    seen.push([when, text === NEXT.link[lang] ? 'open a title' : text === NEXT.nolink[lang] ? 'the shorter one' : text === '' ? 'nothing' : text, there]);
+  };
+  await note('no line');
+
+  /* only lines that are not links: a selection with a title and no address, and one with neither */
+  await goOut([
+    madeUp('71-only-a-title', { kind: 'text', text: '编造的一段字，七十一，其二', title: '编造的文件页，七十一，其二', entry: 'context-menu', ...REFUSED }),
+    madeUp('71-neither', { kind: 'text', text: '编造的一段字，七十一，其三', entry: 'context-menu', ...REFUSED }),
+  ]);
+  await shows('two lines, neither a link', lines(fileRow, bareRow));
+  await says('the shorter sentence', NEXT.nolink[lang]);
+  assert.equal(Buffer.from((await next()).text).toString('hex'), Buffer.from(NEXT.nolink[lang]).toString('hex'));
+  assert.equal((await next()).text, await word('opt_not_saved_next_nolink'));
+  assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved a').length), 0, 'there is no title to open');
+  await note('two lines, neither a link');
+
+  /* a link arrives: a page with a title and an address */
+  await goOut([madeUp('71-a-title-and-an-address', { kind: 'link', url: 'https://made-up.invalid/71/second', title: '编造的第二页，七十一', entry: 'toolbar', ...REFUSED })]);
+  await shows('three lines', lines(fileRow, bareRow, pageRow));
+  await says('the sentence about opening a title', NEXT.link[lang]);
+  assert.equal((await next()).text, await word('opt_not_saved_next'));
+  await note('a line with a title and an address arrived');
+
+  /* that link cleared, the other two left */
+  await gotIt(2);
+  await shows('two lines again', lines(fileRow, bareRow));
+  await says('the shorter sentence again', NEXT.nolink[lang]);
+  await note('the link cleared');
+
+  /* a line that shows its address is a link too */
+  await goOut([madeUp('71-an-address-only', { kind: 'link', url: 'https://made-up.invalid/71/third', entry: 'context-menu', ...REFUSED })]);
+  await shows('three lines, the last an address', lines(fileRow, bareRow, addressRow));
+  await says('the sentence about opening a title', NEXT.link[lang]);
+  await note('a line that shows its address arrived');
+
+  /* a line that is not a link cleared while a link is left: the sentence stays */
+  await gotIt(0);
+  await shows('two lines, one a link', lines(bareRow, addressRow));
+  await says('the same sentence', NEXT.link[lang]);
+  await note('a line that is not a link cleared');
+
+  await gotIt(1);
+  await shows('one line, not a link', lines(bareRow));
+  await says('the shorter sentence', NEXT.nolink[lang]);
+  await note('the last link cleared');
+
+  await gotIt(0);
+  await shows('the card gone', NO_LINES);
+  await note('the last line cleared');
+  console.log(`# found, which sentence the small line says, interface ${lang}: ${JSON.stringify(seen)}; the two: ${JSON.stringify([NEXT.link[lang], NEXT.nolink[lang]])}`);
+  assert.deepEqual(seen, [
+    ['no line', 'nothing', false],
+    ['two lines, neither a link', 'the shorter one', true],
+    ['a line with a title and an address arrived', 'open a title', true],
+    ['the link cleared', 'the shorter one', true],
+    ['a line that shows its address arrived', 'open a title', true],
+    ['a line that is not a link cleared', 'open a title', true],
+    ['the last link cleared', 'the shorter one', true],
+    ['the last line cleared', 'nothing', false],
+  ]);
+  assert.equal(await options.evaluate(() => window.keThisPage), stamp, 'all of it on the one page: it was not opened again');
+  await until('the mark gone', async () => (await mark()) === '', 5000);
+});
+
+/* ---------------------------------------------------------------- 12 */
+
+test('a line that is cut has the browser\'s own tooltip, and it says the whole of what the line shows: the title of a line that shows a title (not its address), the address of a line that shows its address; a line that fits has none; the buttons are given to assistive technology as before (extension#71)', T, async () => {
+  await fromTheStart();
+  const longTitle = '编造的一篇很长的文章：怎样在一个周末里把二十年的旧照片整理完，又不把自己累垮，还能顺手做一本相册送给家里人，七十一';
+  const longTitleOnly = 'A made-up page with a very long title about nothing in particular, written only so that it cannot fit on one line of the card, seventy-one';
+  const longAddress = `https://made-up.invalid/71/a-long-address?${'y'.repeat(300)}`;
+  const titled = 'https://made-up.invalid/71/the-page-of-the-long-title';
+  await goOut([
+    madeUp('71-long-title-and-address', { kind: 'link', url: titled, title: longTitle, entry: 'toolbar', ...REFUSED }),
+    madeUp('71-long-address', { kind: 'link', url: longAddress, entry: 'context-menu', ...REFUSED }),
+    madeUp('71-long-title-no-address', { kind: 'text', text: '编造的一段字，七十一，其四', title: longTitleOnly, entry: 'context-menu', ...REFUSED }),
+    madeUp('71-short-title', { kind: 'link', url: 'https://made-up.invalid/71/short', title: '编造的短标题', entry: 'toolbar', ...REFUSED }),
+    madeUp('71-neither-fits', { kind: 'text', text: '编造的一段字，七十一，其五', entry: 'context-menu', ...REFUSED }),
+  ]);
+  const rows = [row(longTitle, titled), row(longAddress, longAddress), row(longTitleOnly, null), row('编造的短标题', 'https://made-up.invalid/71/short'), row(UNTITLED[lang], null)];
+  await shows('five lines', lines(...rows));
+  const found = await fitting();
+  const how = await made();
+  const told = await readOut();
+  const names = await given('#not-saved-list li > :first-child');
+  const short = (s) => (s == null ? s : s.length > 44 ? `${s.slice(0, 40)}… (${s.length})` : s);
+  console.log(`# found, five lines, three of them cut, interface ${lang}, window ${JSON.stringify(await options.evaluate(() => [window.innerWidth, window.innerHeight]))}: ${JSON.stringify(found.map((l) => ({ text: short(l.text), tooltip: short(l.tip), tooltipIsTheText: l.tip === null ? null : l.tip === l.text, widerThanItsBox: l.wider, wholePixelsSayCut: l.whole })))}; the buttons as given to assistive technology ${JSON.stringify(told.map((b) => b && { ...b, description: short(b.description) }))}; the names of the lines as given ${JSON.stringify(names.map((n) => n && { ...n, name: short(n.name), description: short(n.description) }))}`);
+
+  /* which lines do not fit, found by laying each text out by itself: the first three */
+  assert.deepEqual(found.map((l) => l.wider), [true, true, true, false, false]);
+  /* a line that is cut says the whole of what it shows; a line that fits has no tooltip */
+  assert.deepEqual(found.map((l) => l.tip), [longTitle, longAddress, longTitleOnly, null, null]);
+  for (const l of found) assert.equal(l.tip, l.wider ? l.text : null);
+  /* the line that shows a title: the tooltip is the title. It is not the address, which the line still goes to */
+  assert.notEqual(found[0].tip, titled);
+  assert.ok(!found[0].tip.includes('made-up.invalid') && !found[0].tip.includes('://'), 'nothing of the address in it');
+  assert.equal((await card()).rows[0].link, titled);
+  /* the line that shows its address: the tooltip is that address, whole (the line shows as much of it as fits) */
+  assert.equal(found[1].tip, (await card()).rows[1].link);
+  assert.equal(found[1].tip.length, longAddress.length);
+  /* the browser's own: an attribute on the name itself. No element is added to a line, nothing in the card has a
+     label of its own, and nothing else in the card has a tooltip (not the head, not the small line, not a button) */
+  assert.deepEqual(how.map((h) => [h.tag, h.parts, h.describedByItsOwnLine, h.role, h.tabindex]), [['A', 2, true, null, null], ['A', 2, true, null, null], ['SPAN', 2, true, null, null], ['A', 2, true, null, null], ['SPAN', 2, true, null, null]]);
+  assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [aria-label]').length), 0);
+  assert.deepEqual(await options.evaluate(() => [...document.querySelectorAll('#not-saved [title]')].map((el) => [...el.parentElement.parentElement.children].indexOf(el.parentElement))), [0, 1, 2], 'the three names, each in its own line');
+  /* the buttons, as the browser gives them to assistive technology: called by their word and described by the text
+     of their line, with a tooltip on the line or without, exactly as before */
+  assert.deepEqual(told, [longTitle, longAddress, longTitleOnly, '编造的短标题', UNTITLED[lang]].map((description) => ({ role: 'button', name: WORDS[lang].seen, description })));
+
+  /* the first line cleared: every other line keeps what it had, on its own line */
+  await gotIt(0);
+  await shows('four lines', lines(...rows.slice(1)));
+  assert.deepEqual(await tipsOf(), [longAddress, longTitleOnly, null, null]);
+  /* the page loaded again: the same */
+  await options.reload();
+  await options.waitForLoadState();
+  await until('a view', async () => (await view()) !== 'loading');
+  await shows('four lines on the page loaded again', lines(...rows.slice(1)));
+  assert.deepEqual(await tipsOf(), [longAddress, longTitleOnly, null, null]);
+  assert.deepEqual(await readOut(), [longAddress, longTitleOnly, '编造的短标题', UNTITLED[lang]].map((description) => ({ role: 'button', name: WORDS[lang].seen, description })));
+  await allCleared();
+  assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [title]').length), 0);
+  await until('the mark gone', async () => (await mark()) === '', 5000);
+});
+
+/* ---------------------------------------------------------------- 13 */
+
+test('the tooltip follows the window: in a wide window a line that fits has none, in a narrow one it is cut and has it, wide again it is gone, narrow again it is back; and one pixel at a time across the place where each line starts to fit, a line has its tooltip exactly when its text is wider than its box (extension#71)', T, async () => {
+  await fromTheStart();
+  const always = '编造的一篇很长的文章：怎样在一个周末里把二十年的旧照片整理完，又不把自己累垮，还能顺手做一本相册送给家里人，再把剩下的都装进一个盒子里';
+  const english = 'A made-up article: how to brew a good pot of tea';
+  const chinese = '编造的一篇文章：怎样泡一壶好茶，三分钟';
+  const address = 'https://made-up.invalid/71/a-page-of-middling-length';
+  await goOut([
+    madeUp('71-wide-always-cut', { kind: 'link', url: 'https://made-up.invalid/71/always', title: always, entry: 'toolbar', ...REFUSED }),
+    madeUp('71-wide-english', { kind: 'link', url: 'https://made-up.invalid/71/english', title: english, entry: 'toolbar', ...REFUSED }),
+    madeUp('71-wide-chinese', { kind: 'text', text: '编造的一段字，七十一，其六', title: chinese, entry: 'context-menu', ...REFUSED }),
+    madeUp('71-wide-address', { kind: 'link', url: address, entry: 'context-menu', ...REFUSED }),
+    madeUp('71-wide-neither', { kind: 'text', text: '编造的一段字，七十一，其七', entry: 'context-menu', ...REFUSED }),
+  ]);
+  /* what the five lines show: a title that fits in no window, an English and a Chinese title, an address, and the
+     words of a save with neither */
+  const texts = [always, english, chinese, address, UNTITLED[lang]];
+  await shows('five lines', lines(row(always, 'https://made-up.invalid/71/always'), row(english, 'https://made-up.invalid/71/english'), row(chinese, null), row(address, address), row(UNTITLED[lang], null)));
+  const was = options.viewportSize();
+  const before = await options.evaluate(() => [window.innerWidth, window.innerHeight]);
+  const atFirst = await tipsOf();
+  /* a wide window and a very narrow one. Where a line starts to fit is not written here: it is found below, on the
+     machine and with the fonts the case runs on. */
+  const [WIDE, NARROW] = [1280, 200];
+  let read = 0;
+  let late = 0;
+  /** The window made `width` wide, and every line as it is then. The page is given two frames to hear of its new
+      size. A tooltip that is not yet what the widths say is read again for a second and a half (a slow machine);
+      what it is then is what counts. */
+  const at = async (width) => {
+    await options.setViewportSize({ width, height: before[1] });
+    await options.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+    assert.equal(await options.evaluate(() => window.innerWidth), width, 'the window is as wide as it was asked to be');
+    read++;
+    const agree = (now) => now.every((l) => (l.tip !== null) === l.wider);
+    let now = await fitting();
+    if (!agree(now)) {
+      late++;
+      now = await until(`the tooltips at ${width}`, async () => { const again = await fitting(); return agree(again) ? again : null; }, 1500).catch(() => fitting());
+    }
+    for (const [n, l] of now.entries()) {
+      assert.equal(l.text, texts[n]);
+      assert.equal(l.tip !== null, l.wider, `window ${width}, line ${n}: its text is ${l.wider ? 'wider than its box' : 'not wider than its box'}, and it has ${l.tip === null ? 'no tooltip' : 'a tooltip'}`);
+      if (l.tip !== null) assert.equal(l.tip, l.text, `window ${width}, line ${n}: the tooltip is the line's own text`);
+    }
+    return now;
+  };
+  const found = {};
+  try {
+    /* wide, narrow, wide, narrow */
+    const ONLY_THE_FIRST = [always, null, null, null, null];
+    found.wide = (await at(WIDE)).map((l) => l.tip !== null);
+    assert.deepEqual(await tipsOf(), ONLY_THE_FIRST, 'wide: only the title that fits nowhere is cut');
+    found.narrow = (await at(NARROW)).map((l) => l.tip !== null);
+    assert.deepEqual(await tipsOf(), texts, 'narrow: every line is cut and says its own text, the words of a save with neither too');
+    found.wideAgain = (await at(WIDE)).map((l) => l.tip !== null);
+    assert.deepEqual(await tipsOf(), ONLY_THE_FIRST, 'wide again: the tooltips are gone');
+    found.narrowAgain = (await at(NARROW)).map((l) => l.tip !== null);
+    assert.deepEqual(await tipsOf(), texts, 'narrow again: they are back');
+
+    /* where each of the four lines starts to fit: the narrowest window in which it does, found by halving */
+    const edge = [];
+    for (const n of [1, 2, 3, 4]) {
+      let [cutAt, fitsAt] = [NARROW, WIDE];
+      while (fitsAt - cutAt > 1) {
+        const middle = (cutAt + fitsAt) >> 1;
+        if ((await at(middle))[n].wider) cutAt = middle;
+        else fitsAt = middle;
+      }
+      edge[n] = fitsAt;
+    }
+    /* where the page's text changes its size (the stylesheet has larger text in a narrow window): found the same
+       way, if it does change. There a text gets wider or narrower all at once. */
+    const size = () => options.evaluate(() => getComputedStyle(document.querySelector('#not-saved-list li > :first-child')).fontSize);
+    await at(NARROW);
+    const inNarrow = await size();
+    await at(WIDE);
+    const inWide = await size();
+    let turn = null;
+    if (inNarrow !== inWide) {
+      let [below, above] = [NARROW, WIDE];
+      while (above - below > 1) {
+        const middle = (below + above) >> 1;
+        await at(middle);
+        if ((await size()) === inNarrow) below = middle;
+        else above = middle;
+      }
+      turn = above;
+    }
+    found.startsToFitAt = edge.slice(1);
+    found.textChangesSizeAt = turn === null ? null : [turn, inNarrow, inWide];
+
+    /* one pixel at a time across each of those places, getting narrower and then wider again: at every width every
+       line has its tooltip exactly when its text is wider than its box (`at` holds that), the same on the way
+       back, and each line is cut below the place found for it and fits from there on */
+    const BAND = 6;
+    const places = [...edge.slice(1), ...(turn === null ? [] : [turn])];
+    const widths = [...new Set(places.flatMap((place) => Array.from({ length: 2 * BAND + 1 }, (_, i) => place - BAND + i)))].filter((w) => w >= NARROW && w <= WIDE).sort((a, b) => b - a);
+    const down = new Map();
+    const missed = new Set();
+    for (const width of widths) {
+      const now = await at(width);
+      down.set(width, now.map((l) => l.tip !== null));
+      now.forEach((l, n) => l.whole !== l.wider && missed.add(`${width}:${n}`));
+    }
+    for (const width of [...widths].reverse()) assert.deepEqual((await at(width)).map((l) => l.tip !== null), down.get(width), `window ${width}: the same getting wider as getting narrower`);
+    for (const [width, cutNow] of down) {
+      assert.equal(cutNow[0], true, `window ${width}: the title that fits nowhere`);
+      for (const n of [1, 2, 3, 4]) assert.equal(cutNow[n], width < edge[n], `window ${width}, line ${n}: it starts to fit at ${edge[n]}`);
+    }
+    found.widthsSwept = widths.length;
+    found.wholePixelsWouldHaveMissed = [...missed];
+  } finally {
+    if (was) await options.setViewportSize(was);
+  }
+  await options.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+  const after = await options.evaluate(() => [window.innerWidth, window.innerHeight]);
+  console.log(`# found, the tooltips of five lines as the window changes its width, interface ${lang}: ${JSON.stringify(found)}; the window read ${read} times, a tooltip was behind the widths after two frames ${late} times; the window before ${JSON.stringify(before)}, after ${JSON.stringify(after)}; the tooltips before ${JSON.stringify(atFirst.map((t) => t !== null))}, after ${JSON.stringify((await tipsOf()).map((t) => t !== null))}`);
+  assert.deepEqual([found.wide, found.narrow, found.wideAgain, found.narrowAgain], [[true, false, false, false, false], [true, true, true, true, true], [true, false, false, false, false], [true, true, true, true, true]]);
+  assert.ok(found.startsToFitAt.every((w) => w > NARROW + 6 && w < WIDE - 6), `each of the four starts to fit between the two windows: ${found.startsToFitAt}`);
+  assert.ok(found.widthsSwept >= 2 * 6 + 1);
+  /* the window is what it was, and so are the tooltips */
+  assert.deepEqual(after, before);
+  assert.deepEqual(await tipsOf(), atFirst);
+  await allCleared();
+  await until('the mark gone', async () => (await mark()) === '', 5000);
 });
