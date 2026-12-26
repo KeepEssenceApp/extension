@@ -651,12 +651,15 @@ test('the clock of the computer is slow for a while. Two lines, left an hour and
   assert.equal(notified.length, 2, 'the two saves that ended were said, each once');
 
   /** The lines are read at this time: by the worker (the browser's start, raised in it) and by an options page that
-      is opened then. What is stored after it, what was written, what the page shows and asked. */
-  const readAt = async (now) => {
+      is opened then. What is stored after it, what was written, what the page shows and asked. `wanted`: how many
+      writes of the lines the worker's read is to make; they are waited for, and then, as when none is wanted, half
+      a second more, in which one that is not wanted would come. */
+  const readAt = async (now, wanted = 0) => {
     await forget();
     const before = await sets('notSaved');
     await clockAt(now);
     await inWorker(() => void chrome.runtime.onStartup.dispatch());
+    if (wanted) await until('the write of the lines', async () => (await written('notSaved')).length >= wanted, 8000).catch(() => {});
     await sleep(500);
     const byTheWorker = { kept: await kept(), changes: (await written('notSaved')).length, writes: (await sets('notSaved')) - before };
     await openOptions();
@@ -684,11 +687,11 @@ test('the clock of the computer is slow for a while. Two lines, left an hour and
 
   /* slow by eight days: the accepted cost, pinned. Both lines are later than the slow time by more than seven days */
   const slowTime = T0 - 8 * DAY;
-  const slow = await readAt(slowTime);
+  const slow = await readAt(slowTime, 1);
   assert.deepEqual(slow.byTheWorker, { kept: left.map((l) => ({ ...l, at: slowTime })), changes: 1, writes: 1 }, 'slow by eight days, read by the worker: one write, both lines have the slow time and are otherwise what they were');
   assert.deepEqual([slow.kept, slow.changes, slow.writes, slow.asked], [left.map((l) => ({ ...l, at: slowTime })), 1, 1, 0], 'read by the options page then: nothing more is written');
   assert.deepEqual([slow.card, slow.mark], [shown, '!'], 'while the clock is slow both lines are shown');
-  const right = await readAt(T0);
+  const right = await readAt(T0, 1);
   assert.deepEqual(right.byTheWorker, { kept: [], changes: 1, writes: 1 }, 'the clock right again, read by the worker: one write, and no line is left');
   assert.deepEqual([right.kept, right.changes, right.writes, right.asked, right.card, right.mark], [[], 1, 1, 0, NO_LINES, ''], 'both lines are gone, the card and the "!" with them');
   found['slow by eight days'] = { slow: brief(slow), right: brief(right) };
