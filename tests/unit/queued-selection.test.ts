@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { bareQueue } from '../../src/lib/address.ts';
 import { selectionOf } from '../../src/lib/items.ts';
 import { lineOf } from '../../src/lib/notsaved.ts';
 import { BUSY_GIVE_UP_AT, BUSY_WAIT_MS, flush, replay, SELECTION_KEY, selectionLeft, type Answer } from '../../src/lib/queue.ts';
@@ -381,4 +382,50 @@ test('what sends a save that waited names nothing that goes into a page or asks 
   /* what a save that waits is made of has nothing about a tab in it */
   const kept = whole(read('lib/types.ts'), 'export interface PendingSave {');
   assert.ok(!/\btab/i.test(kept), 'PendingSave keeps nothing about a tab');
+});
+
+/* ---------------------------------------------------------------- an address that came with a `user:password@` part */
+
+/* What waits, what is sent again and what the core is given have no `user:password@` part in the address: the
+   worker reads the queue without it (lib/address.ts, `bareQueue`, in `withQueue`) and makes a press into a save
+   without it (`newSave`). The selection's own save does not go through `newSave`: it is made in `selectionLeft`,
+   from the page that is handed to it. So it has the address that page has and no other, and what it is handed, in
+   a look at the queue, is the queue as it was read. Made-up words: nobody's name and nobody's password. */
+const CAME = 'https://someone:made-up-word@example.com/a-made-up-page?step=2&from=made-up#part-3';
+const WITHOUT = 'https://example.com/a-made-up-page?step=2&from=made-up#part-3';
+
+test('a page that an older version queued with a `user:password@` part in its address, and with selected text: read as the queue is read and sent again, answered "already saved", its selection goes out with the address without the part, under the key the page waited with and ":selection", the second time too; what waits in between is without the part; one text at the core (extension#41)', async () => {
+  /** as an older version stored it: the address as it came */
+  const old: PendingSave = { key: KEY, request: { kind: 'link', url: CAME, title: TITLE, text: WORDS, entry: 'toolbar' }, at: 1000 };
+  const asRead = bareQueue([old]);
+  assert.deepEqual(asRead, [{ ...old, request: { ...old.request, url: WITHOUT } }], 'read without the part; its key, its title and text and its time are what they were');
+
+  /* the one place that makes the selection's save: the address of the page it is given, and nothing of an address in the key */
+  const left = selectionLeft(asRead[0]!, THERE)!;
+  assert.deepEqual(left, { key: `${KEY}:selection`, request: { kind: 'text', text: WORDS, url: WITHOUT, title: TITLE, entry: 'toolbar' }, at: 1000 });
+  assert.equal(left.key, selectionLeft(old, THERE)!.key, 'the key is the same with the part and without it');
+  assert.equal(left.key, selectionLeft(page(), THERE)!.key, 'and the same as for any other address: the page\'s key and ":selection"');
+
+  /* through the queue. The page was saved before, from somewhere else; the selection is answered 503 the first time */
+  const c = core((_e, n) => (n === 2 ? refused(503) : null));
+  c.items.push({ kind: 'link', url: WITHOUT, title: TITLE });
+  const sent: [key: string, kind: string, url: string | undefined][] = [];
+  const lookAt = (queue: PendingSave[]) => flush(bareQueue(queue), (entry) => replay(entry, async (e) => (sent.push([e.key, e.request.kind, e.request.url]), c.send(e))), () => 0);
+  const first = await lookAt([old]);
+  assert.deepEqual(first.remaining, [{ ...old, request: { ...old.request, url: WITHOUT }, reached: true }], 'what waits on is the page without the part, under its key, with the text');
+  const second = await lookAt(first.remaining);
+  assert.deepEqual({ sent: second.sent, remaining: second.remaining, rejected: second.rejected, stopped: second.stopped }, { sent: 1, remaining: [], rejected: [], stopped: 'empty' });
+  assert.deepEqual(sent, [
+    [KEY, 'link', WITHOUT],
+    [`${KEY}:selection`, 'text', WITHOUT],
+    [KEY, 'link', WITHOUT],
+    [`${KEY}:selection`, 'text', WITHOUT],
+  ], 'every request without the part, under the same two keys');
+  assert.ok(!/someone|made-up-word/.test(JSON.stringify([sent, c.items, first.remaining])), 'the part is nowhere: not in what was sent, not at the core, not in what waited');
+  assert.deepEqual(texts(c), [{ kind: 'text', text: WORDS, url: WITHOUT, title: TITLE, entry: 'toolbar' }], 'one text at the core, from the address without the part');
+
+  /* the worker: what a look at the queue hands to `replay` is the queue it was given, and that is the queue as it is read */
+  const worker = read('background.ts');
+  assert.match(whole(worker, 'async function flushQueue('), /withQueue\(async \(queue\) => \{[^]*?\bflush\(queue, \(entry\) => replay\(entry, /, 'the saves `replay` is given are the ones `withQueue` handed over');
+  assert.match(whole(worker, 'function withQueue<'), /\bchange\(bareQueue\(queue\)\)/, '`withQueue` hands the queue over as it is to wait: without the part');
 });

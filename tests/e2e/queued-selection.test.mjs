@@ -767,3 +767,70 @@ test('the selected text is answered 409 for the sixth time: the queued save is g
   await gotIt();
   await page.close();
 });
+
+/* The address a save waits with, is sent again with and reaches the core with has no `user:password@` part
+   (extension#81: the queue is read without it). The selected text's own save is made from the page that waited,
+   when that page is answered "already saved"; it is not made where a press becomes a save. This case reads that it
+   has no part either, for a page that a version before that change left in the queue with the part. Made-up words:
+   nobody's name and nobody's password; nothing asks example.com for anything, the address is text. */
+test('a page that an older version queued with a `user:password@` part in its address, and with selected text: sent again, the page is answered "already saved" and the selected text goes out by itself with the address without the part, under the key the page waited with and ":selection", the second time too after a 503; what waits in between is without the part; one text at the core, and nothing is said (extension#41)', T, async () => {
+  const rest = '/q41-queued-by-an-older-version?step=2&from=made-up#part-3';
+  const came = `https://someone:made-up-word@example.com${rest}`;
+  const without = `https://example.com${rest}`;
+  const PART = /someone|made-up-word/;
+  const title = titleOf('/q41-queued-by-an-older-version');
+  const words = '旧版本排进去的那一页上选中的一段编造的字。\n只有这一条用例有的一行：an-older-version';
+  const key = 'made-up-41-queued-by-an-older-version';
+  /** as a version before extension#81 stored it: the address as it came */
+  const old = { key, request: { kind: 'link', url: came, title, text: words, entry: 'toolbar' }, at: Date.now() - 600000 };
+
+  /* The page is at the core already, saved from somewhere else: under the address without the part, and also under
+     the address as it came (as a version that sent the part would have left it). So the page is answered "already
+     saved" whichever of the two this browser sends, and the selected text's own save is always made: this case can
+     then tell what address THAT one carries, also when the part is not taken out at all. */
+  for (const [n, url] of [without, came].entries()) {
+    const r = await fetch(`${backend.url}/v1/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${MANAGE_CREDENTIAL}`, 'Content-Type': 'application/json', 'Idempotency-Key': `q41-older-version-from-elsewhere-${n}-${Date.now()}` },
+      body: JSON.stringify({ kind: 'link', url, title }),
+    });
+    assert.equal(r.status, 201, 'the page is saved, from somewhere else');
+  }
+  const from = backend.fake.state.requests.length;
+  /** the saves this browser sent since: what, under which key, with which address */
+  const sent = () => backend.fake.state.requests.slice(from).filter((r) => r.method === 'POST' && r.path === '/v1/items').map((r) => [r.body.kind, r.headers['idempotency-key'], r.body.url]);
+  const waits = async () => (await stored('queue')) ?? [];
+  const asItShould = ([kind, k, url]) => url === without && k === (kind === 'link' ? key : `${key}:selection`);
+
+  /* the first time the selected text is answered 503 */
+  onlyTheSecondSave({ status: 503, body: 'made-up: busy' });
+  const asStored = await inWorker(async (queue) => {
+    await chrome.storage.local.set({ queue });
+    return (await chrome.storage.local.get('queue')).queue;
+  }, [old]);
+  assert.deepEqual(asStored, [old], 'the page waits as the older version left it: with the part in its address');
+  await wake();
+  await until('the text to have been sent', () => sent().some(([kind]) => kind === 'text'));
+  await until('the page to wait as one that something answered', async () => (await waits())[0]?.reached === true);
+  assert.deepEqual(sent().slice(0, 2), [['link', key, without], ['text', `${key}:selection`, without]], 'the page and then the text, both without the part; the text under the page\'s key and ":selection"');
+  assert.deepEqual(await waits(), [{ ...old, request: { ...old.request, url: without }, reached: true }], 'what waits on is the page without the part; its key, title, text and time are what they were');
+  assert.deepEqual((await backend.items()).filter((i) => i.kind === 'text' && i.body === words), [], 'the text is not at the core yet');
+
+  /* the core answers again */
+  await goesOut();
+  await until('the queue to be empty', async () => (await waits()).length === 0, 30000);
+  await sleep(2000);
+  const all = sent();
+  assert.ok(all.filter(([kind]) => kind === 'text').length >= 2, 'the text went out more than once');
+  assert.ok(all.every(asItShould), `every request without the part, under the same two keys: ${JSON.stringify(all)}`);
+  assert.ok(!PART.test(JSON.stringify(backend.fake.state.requests.slice(from).map((r) => [r.path, r.body ?? null]))), 'nothing this browser sent has the part, in any field');
+  assert.deepEqual((await backend.items()).filter((i) => i.kind === 'text' && i.body === words).map((i) => i.url), [without], 'one text at the core, from the address without the part');
+  const records = [...backend.fake.state.idempotency.keys()].filter((k) => k.includes(key)).map((k) => k.slice(k.indexOf(key))).sort();
+  assert.deepEqual(records, [key, `${key}:selection`], 'the core keeps two records: the key the page waited with, and that key and ":selection"');
+
+  assert.deepEqual(await wouldNotify(), [], 'nothing was handed to a system notification');
+  assert.equal(await mark(), '', 'no mark');
+  assert.deepEqual(await card(), NO_LINES, 'no line');
+  assert.deepEqual(await touched(), [], 'the worker put nothing into any page and asked the browser about no tab');
+  assert.equal(await watching(), true);
+});
