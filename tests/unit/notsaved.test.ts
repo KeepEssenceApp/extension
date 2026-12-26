@@ -27,7 +27,7 @@ test('a queued save that ended without being saved leaves a line, whichever way 
   }
 });
 
-test('a line without a title has the address; without a web address only the title; a save with neither leaves no line (extension#31)', () => {
+test('a line without a title has the address; without a web address only the title; a save with neither keeps a line too, of its key and when it ended and nothing else (extension#31; the save with neither: extension#69, before it left no line)', () => {
   /* a link saved from the right-click menu never has a title */
   assert.deepEqual(lineOf(givenUp(save('link', { kind: 'link', url: 'https://made-up.invalid/linked', entry: 'context-menu' })), NOW), { key: 'link', url: 'https://made-up.invalid/linked', at: NOW });
   assert.deepEqual(lineOf(refused(save('blank', { kind: 'link', url: 'http://made-up.invalid/untitled', title: '   ' })), NOW), { key: 'blank', url: 'http://made-up.invalid/untitled', at: NOW });
@@ -37,10 +37,19 @@ test('a line without a title has the address; without a web address only the tit
   for (const url of ['file:///made-up/notes.txt', 'javascript:alert(1)', 'chrome://version/', 'data:text/html,x', 'made-up.invalid/no-scheme']) {
     assert.deepEqual(lineOf(givenUp(save('odd', { kind: 'text', text: 'made-up words', title: 'A made-up title', url })), NOW), { key: 'odd', title: 'A made-up title', at: NOW }, url);
   }
-  /* neither: there is nothing a line could show */
-  assert.equal(lineOf(givenUp(save('none', { kind: 'text', text: 'made-up words' })), NOW), null);
-  assert.equal(lineOf(refused(save('none', { kind: 'image', asset_id: 'as_made_up' })), NOW), null);
-  assert.equal(lineOf(refused(save('none', { kind: 'text', text: 'made-up words', url: 'file:///made-up/notes.txt', title: ' ' })), NOW), null);
+  /* neither (extension#69): a line all the same. There is nothing of the save to keep but its key and when it
+     ended, and nothing else is kept: no `title` and no `url`, not even as keys that hold nothing. Before, each of
+     these three was null: no line. */
+  for (const [what, ended] of [
+    ['a selection without a title or an address, given up', givenUp(save('none', { kind: 'text', text: 'made-up words' }))],
+    ['a picture without a title or an address, refused', refused(save('none', { kind: 'image', asset_id: 'as_made_up' }))],
+    ['a title of blanks and an address that is not a web address, refused', refused(save('none', { kind: 'text', text: 'made-up words', url: 'file:///made-up/notes.txt', title: ' ' }))],
+  ] as const) {
+    const kept = lineOf(ended, NOW);
+    assert.deepEqual(kept, { key: 'none', at: NOW }, what);
+    assert.deepEqual(Object.keys(kept ?? {}).sort(), ['at', 'key'], `${what}: its key and when it ended, nothing else`);
+    assert.ok(kept !== null && !('title' in kept) && !('url' in kept), `${what}: no title and no address, not even as keys`);
+  }
 });
 
 const line = (key: string, more: Partial<NotSaved> = {}): NotSaved => ({ key, title: `Made-up ${key}`, url: `https://made-up.invalid/${key}`, at: NOW, ...more });
@@ -128,7 +137,7 @@ test('the options page: the lines stand in a card of their own above the connect
   /* no words of the page's own about them: nothing to hover and no label; a button is described by its own line's
      text, and the list is named by its head */
   const shown = options.slice(options.indexOf('function notSaved('), options.indexOf('/* ---------------------------------------------------------------- the address */'));
-  assert.ok(shown.length > 200 && !/\.title\s*=|aria-label\b(?!ledby)|placeholder/.test(shown) && !/\bt\('(?!opt_not_saved'|opt_not_saved_seen')/.test(shown), 'nothing is said about a line but its own text, the head and the word on the button');
+  assert.ok(shown.length > 200 && !/\.title\s*=|aria-label\b(?!ledby)|placeholder/.test(shown) && !/\bt\('(?!opt_not_saved'|opt_not_saved_seen'|opt_not_saved_untitled')/.test(shown), 'nothing is said about a line but its own text, the head, the word on the button, and the words of a line that has no text of its own (extension#69)');
   assert.ok(shown.includes("seen.setAttribute('aria-describedby', name.id);"), 'a button is described by its own line');
   assert.ok(!/aria-label=|\btitle=/.test(html.slice(html.indexOf(block), html.indexOf(block) + block.length)), 'the card has no label of its own in the document');
 });
@@ -190,4 +199,73 @@ test('README.md says what the extension keeps in the browser: the `storage` row 
   /* and it is what is kept: the list this row names is the one thing this ticket added to what is stored */
   const store = read('lib/store.ts');
   assert.deepEqual([...store.slice(store.indexOf('export interface Stored {'), store.indexOf('export const read')).matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]), ['server', 'credential', 'device', 'deviceName', 'meta', 'queue', 'notSaved']);
+});
+
+/* ---------------------------------------------------------------- extension#69 */
+
+/* The words of the line of a save that has neither a title nor an address. The user-experience review's (extension#31
+   comment 8086175669; the same, byte for byte, between the back quotes of the body of extension#69). Put here by
+   program from that comment, not typed. */
+const UNTITLED = { zh_CN: '一条没有标题的内容', en: 'An item with no title' };
+
+test('what the line of a save with neither a title nor an address shows: no text of its own and no link, whatever is stored for it; it is a line like the others (extension#69)', () => {
+  assert.deepEqual(lineShows({ key: 'f', at: NOW }), { text: '', href: null });
+  assert.deepEqual(lineShows({ key: 'g', title: '   ', at: NOW }), { text: '', href: null }, 'a title of blanks is no title');
+  for (const url of ['file:///made-up/notes.txt', 'javascript:alert(1)', 'chrome://version/', 'data:text/html,x']) assert.deepEqual(lineShows({ key: 'h', url, at: NOW }), { text: '', href: null }, `${url}: not a web address, so it is not shown and is not a link`);
+  /* one line for its key, in the place where its save ended, taken away by its key */
+  const lines = withLine(withLine([line('a')], { key: 'bare', at: NOW }), line('c'));
+  assert.deepEqual(lines.map((l) => l.key), ['a', 'bare', 'c']);
+  assert.equal(withLine(lines, { key: 'bare', at: NOW + 1 }), lines, 'the same key twice is one line');
+  assert.deepEqual(withoutLine(lines, 'bare').map((l) => l.key), ['a', 'c']);
+});
+
+test('the words of such a line are in both locale files word for word, one entry that takes nothing, right after the word on the button; the entries beside it are what they were (extension#69)', () => {
+  for (const locale of ['zh_CN', 'en'] as const) {
+    const messages = JSON.parse(read(`_locales/${locale}/messages.json`)) as Record<string, { message?: string }>;
+    assert.equal(messages.opt_not_saved_untitled?.message, UNTITLED[locale], `${locale}: word for word`);
+    assert.deepEqual(Object.keys(messages.opt_not_saved_untitled ?? {}), ['message'], `${locale}: the message and nothing else`);
+    assert.ok(!/[$<>&]/.test(messages.opt_not_saved_untitled?.message ?? '$'), `${locale}: it takes nothing and is plain text`);
+    const keys = Object.keys(messages);
+    assert.deepEqual(keys.filter((key) => key.startsWith('opt_not_saved')), ['opt_not_saved', 'opt_not_saved_seen', 'opt_not_saved_untitled'], `${locale}: the three entries of the lines, in this order`);
+    assert.equal(keys[keys.indexOf('opt_not_saved_seen') + 1], 'opt_not_saved_untitled', `${locale}: right after the word on the button`);
+    for (const [key, words] of Object.entries(NOT_SAVED_WORDS)) assert.equal(messages[key]?.message, words[locale], `${locale} ${key}: as it was`);
+  }
+  /* it stands where a title stands: no full stop and no colon at its end, in either language */
+  assert.ok(!/[.:。：]$/.test(UNTITLED.zh_CN) && !/[.:。：]$/.test(UNTITLED.en));
+  assert.ok(UNTITLED.zh_CN !== UNTITLED.en && UNTITLED.zh_CN.length > 0 && UNTITLED.en.length > 0);
+});
+
+test('the options page writes those words only on a line that has no text of its own, as plain text: a link is made of a web address only, and the button is described by its line as on every line (extension#69)', () => {
+  const options = read('options.ts');
+  const shown = options.slice(options.indexOf('function notSaved('), options.indexOf('/* ---------------------------------------------------------------- the address */'));
+  assert.equal(options.split("'opt_not_saved_untitled'").length - 1, 1, 'named in one place');
+  assert.ok(shown.includes("name.textContent = text || t('opt_not_saved_untitled');"), 'only where a line has no text of its own');
+  /* exactly three entries of the catalogue are named where the lines are written: the head, the word on the button,
+     and this one; each once */
+  assert.deepEqual([...shown.matchAll(/\bt\('([A-Za-z0-9_]+)'/g)].map((m) => m[1]).sort(), ['opt_not_saved', 'opt_not_saved_seen', 'opt_not_saved_untitled']);
+  /* a link is made in one place, and only when the line has a web address; every other line is plain text */
+  assert.equal(shown.split("document.createElement('a')").length - 1, 1);
+  assert.ok(shown.includes("      if (href) {\n        const link = document.createElement('a');\n        link.href = href;\n"), 'a link has the address of its line, and is made only when there is one');
+  assert.ok(shown.includes("      } else name = document.createElement('span');\n"), 'without an address: a span');
+  assert.ok(!/href\s*=\s*['"`]|role|tabindex|tabIndex|onclick|window\.open|tabs\.create/.test(shown), 'nothing else on a line can be pressed to go somewhere');
+  /* described as every line is: by the element that holds the line's text, whatever that text is */
+  assert.equal(shown.split("seen.setAttribute('aria-describedby', name.id);").length - 1, 1);
+  assert.ok(!read('options.html').includes('opt_not_saved_untitled'), 'the document does not name the entry: the script writes it');
+});
+
+test('such a save is not sorted out anywhere: the library keeps its line, and the mark counts the stored lines without looking into them (extension#69)', () => {
+  const lib = read('lib/notsaved.ts');
+  const lineOfBody = lib.slice(lib.indexOf('export function lineOf('), lib.indexOf('/** Adds one line'));
+  assert.equal(lineOfBody.split('return null').length - 1, 1, 'null for one thing only');
+  assert.ok(lineOfBody.includes('if (!leavesLine(ended)) return null;'), 'an ending that leaves no line');
+  assert.ok(lineOfBody.includes("return { key, ...(title ? { title } : {}), ...(url ? { url } : {}), at: now };"), 'a title and an address are kept only when there is one');
+  const background = read('background.ts');
+  const standing = background.slice(background.indexOf('async function standing()'), background.indexOf('async function toast('));
+  assert.ok(standing.includes("await chrome.action.setBadgeText({ text: notSaved.length ? BADGE.failed : '' });"), 'as many lines as are stored');
+  assert.ok(!/\.(filter|some|find|every)\(|\.title|\.url/.test(standing), standing);
+  /* what is stored: no key of the store was added for it (README's `storage` row, held above, still says it all) */
+  const store = read('lib/store.ts');
+  assert.deepEqual([...store.slice(store.indexOf('export interface Stored {'), store.indexOf('export const read')).matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]), ['server', 'credential', 'device', 'deviceName', 'meta', 'queue', 'notSaved']);
+  const types = read('lib/types.ts');
+  assert.ok(types.includes('export interface NotSaved {\n  key: string;\n  title?: string;\n  url?: string;\n  at: number;\n}'), 'the record has the fields it had');
 });

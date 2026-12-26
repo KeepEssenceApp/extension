@@ -87,7 +87,9 @@ export interface PendingSave {
 
 /** extension#31. What is kept of a save that ended without being saved, for its line on the options page: the title
     of the page it was pressed on and that page's address (for a link: the link's own address), the save's key (by
-    which the line is taken away), and when it ended. Nothing of what was to be saved is kept: no text, no picture. */
+    which the line is taken away), and when it ended. Nothing of what was to be saved is kept: no text, no picture.
+    extension#69: a save that has neither a title nor a web address keeps a line too, of its key and when it ended
+    only. */
 export interface NotSaved {
   key: string;
   title?: string;
