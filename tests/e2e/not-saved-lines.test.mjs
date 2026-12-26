@@ -10,8 +10,9 @@
      1  given up at the sixth 409: the line (the page's title, a link that opens the page in a new tab, the button),
         the head that counts the lines, the mark past its old five seconds; "Got it" takes the line and the mark away
      2  several, of both endings (given up; refused by the core when sent again), in the order they ended: a save
-        without a title shows its address, a title without an address is not a link, a save with neither leaves no
-        line; "Got it" takes away its own line only, and the mark stays until the last one is gone
+        without a title shows its address, a title without an address is not a link, a save with neither has the
+        settled words of extension#69 and is not a link (before, it left no line); "Got it" takes away its own
+        line only, and the mark stays until the last one is gone
      3  a tab's own mark (a page that cannot be scripted) still shows for its five seconds and still goes: to nothing
         when no line is left, to the button's "!" when one is
      4  the lines and the mark outlive a disconnect, a revocation that the browser finds out, and a new connection,
@@ -20,12 +21,16 @@
      6  the line of a queue that is sent by itself, with 1 and with several (the English wording of extension#31)
      7  the worker started again, and the browser started again with the same profile: the mark is back as long as a
         line is left, and the line is on the page
-     8  a save that ended with neither a title nor an address, by itself: no line, and its "!" leaves after its five
-        seconds, as it did before (the user-experience review, comment 8086175669: a "!" that stays must have a line
-        to show for it)
+     8  a save that ended with neither a title nor an address, by itself (extension#69): a line with the settled
+        words, not a link and nothing that opens a tab; its "!" stays past its five seconds as that of every other
+        line; "Got it" takes both away. Before (extension#31, the user-experience review's comment 8086175669: a
+        "!" that stays must have a line to show for it) it had no line and its "!" left after its five seconds.
+     9  the line of such a save: opening the options page alone (loaded again; a second one) leaves the line and
+        the mark; the worker started again puts the mark back; only "Got it" takes them away (extension#69)
 
    The words are the user-experience review's (extension#31 comment 7877061454; the English line of 6: extension#13
-   comment 7865428585), put here by program from those comments.
+   comment 7865428585; the line of a save with neither: extension#31 comment 8086175669, the same in the body of
+   extension#69), put here by program from those comments.
 
    No system notification can be raised by this file: what the extension would hand to the browser's notifications
    is noted instead of shown (`QUIET`, put in place again before every step in the worker). Made-up titles and
@@ -45,6 +50,8 @@ const WORDS = {
   en: { head: '$1 not saved:', seen: 'Got it' },
 };
 const QUEUED_BY_ITSELF = { zh: '有 $1 条排着队，会自动存入。', en: '$1 queued, to be saved automatically.' };
+/** extension#69: what the line of a save with neither a title nor an address says */
+const UNTITLED = { zh: '一条没有标题的内容', en: 'An item with no title' };
 /** how long a mark that says one sentence stays (src/background.ts, MARK_MS); before extension#31 the "!" of a save
     that was given up left after it too */
 const MARK_MS = 5000;
@@ -150,6 +157,36 @@ const lines = (...rows) => ({ seen: true, head: head(rows.length), rows });
 const NO_LINES = { seen: false, head: '', rows: [] };
 const shows = (what, wanted) => until(what, async () => JSON.stringify(await card()) === JSON.stringify(wanted), 10000).catch(async () => assert.deepEqual(await card(), wanted, what));
 const gotIt = (n) => options.locator('#not-saved-list li').nth(n).locator('button').click();
+
+/** extension#69. What the browser's own accessibility tree has for the button of each line, read through the
+    debugging protocol: its role, what it is called, and what it is described by. This is what assistive technology
+    is given. */
+async function readOut(page = options) {
+  const cdp = await context.newCDPSession(page);
+  try {
+    const { result } = await cdp.send('Runtime.evaluate', { expression: "[...document.querySelectorAll('#not-saved-list li button')]" });
+    const { result: own } = await cdp.send('Runtime.getProperties', { objectId: result.objectId, ownProperties: true });
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const out = [];
+    for (const p of own.filter((x) => /^\d+$/.test(x.name)).sort((a, b) => Number(a.name) - Number(b.name))) {
+      const { node } = await cdp.send('DOM.describeNode', { objectId: p.value.objectId });
+      const button = nodes.find((n) => n.backendDOMNodeId === node.backendNodeId && !n.ignored);
+      out.push(button ? { role: button.role?.value ?? null, name: button.name?.value ?? null, description: button.description?.value ?? null } : null);
+    }
+    return out;
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
+/** how the name of each line is made, and what its button points to: nothing here is read from the words */
+const made = (page = options) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('#not-saved-list li')].map((li) => {
+      const name = li.firstElementChild;
+      const by = document.getElementById(li.querySelector('button').getAttribute('aria-describedby'));
+      return { tag: name.tagName, href: name.getAttribute('href'), target: name.getAttribute('target'), role: name.getAttribute('role'), tabindex: name.getAttribute('tabindex'), describedByItsOwnLine: by === name, parts: li.children.length };
+    }),
+  );
 
 /** a made-up save as it waits in the queue; the keys are this file's own */
 const madeUp = (name, request, more = {}) => ({ key: `made-up-31-${name}`, request, at: Date.now() - 600000, ...more });
@@ -301,7 +338,7 @@ test('a queued save that is given up at the sixth 409 keeps a line on the option
 
 /* ---------------------------------------------------------------- 2 */
 
-test('several saves that ended, of both endings, each on its line in the order they ended: without a title the address itself, a title without an address is not a link, a save with neither leaves no line; "Got it" takes its own line away and the "!" stays until the last line is cleared (extension#31)', T, async () => {
+test('several saves that ended, of both endings, each on its line in the order they ended: without a title the address itself, a title without an address is not a link, a save with neither has the settled words and is not a link either; "Got it" takes its own line away and the "!" stays until the last line is cleared (extension#31; the line of the save with neither: extension#69, before it left none)', T, async () => {
   await fromTheStart();
   const long = `https://made-up.invalid/31/a-link?${'x'.repeat(400)}`;
   const first = madeUp('first', { kind: 'link', url: 'https://made-up.invalid/31/first', title: '编造的第一页', entry: 'toolbar' });
@@ -314,8 +351,11 @@ test('several saves that ended, of both endings, each on its line in the order t
   await givenUp(first);
   await shows('the first line', lines(row('编造的第一页', 'https://made-up.invalid/31/first')));
   await goOut([link, file, bare]);
-  const three = lines(row('编造的第一页', 'https://made-up.invalid/31/first'), row(long, long), row('编造的文件页', null));
-  await shows('three lines, in the order the saves ended', three);
+  /* extension#69: the save with neither has a line too, the fourth (it ended last), with the catalogue's words and
+     no link. Before, there were three lines. */
+  const untitled = row(UNTITLED[lang], null);
+  const four = lines(row('编造的第一页', 'https://made-up.invalid/31/first'), row(long, long), row('编造的文件页', null), untitled);
+  await shows('four lines, in the order the saves ended', four);
   const kept = await stored('notSaved');
   const notified = await until('all four to be said', async () => ((await wouldNotify()).length >= 4 ? wouldNotify() : null));
   /* the long address: one line, cut where it does not fit, the button whole and inside the card */
@@ -328,31 +368,49 @@ test('several saves that ended, of both endings, each on its line in the order t
     });
   });
   console.log(`# found, four saves that ended (one given up, three refused), interface ${lang}: the page ${JSON.stringify({ ...(await card()), rows: (await card()).rows.map((r) => ({ ...r, text: r.text.slice(0, 60), link: r.link?.slice(0, 60) ?? null })) })}; kept keys ${JSON.stringify(kept.map((l) => l.key))}; how they fit ${JSON.stringify(fit)}; handed to notifications ${notified.length}; the mark ${JSON.stringify(await mark())}`);
-  assert.deepEqual(kept.map((l) => l.key), [first.key, link.key, file.key], 'the one with neither a title nor an address has no line');
-  assert.deepEqual(kept.map((l) => Object.keys(l).sort().join()), ['at,key,title,url', 'at,key,url', 'at,key,title'], 'no text and no picture is kept');
-  assert.equal(notified.length, 4, 'each of the four was said as before, the one without a line too');
+  assert.deepEqual(kept.map((l) => l.key), [first.key, link.key, file.key, bare.key], 'the one with neither a title nor an address has a line too, the last: it ended last');
+  assert.deepEqual(kept.map((l) => Object.keys(l).sort().join()), ['at,key,title,url', 'at,key,url', 'at,key,title', 'at,key'], 'no text and no picture is kept; of the one with neither, its key and when it ended');
+  assert.equal(notified.length, 4, 'each of the four was said as before');
   assert.equal(notified[0], await word('gave_up_busy', '编造的第一页'));
-  assert.deepEqual(fit, [{ cut: false, oneLine: true, inside: true }, { cut: true, oneLine: true, inside: true }, { cut: false, oneLine: true, inside: true }]);
+  assert.deepEqual(fit, [{ cut: false, oneLine: true, inside: true }, { cut: true, oneLine: true, inside: true }, { cut: false, oneLine: true, inside: true }, { cut: false, oneLine: true, inside: true }]);
+  /* extension#69: the head counts the four, and the fourth line says the words, both as the catalogue has them */
+  assert.equal((await card()).head, await word('opt_not_saved', '4'));
+  assert.equal((await card()).rows[3].text, await word('opt_not_saved_untitled'));
   assert.equal(await mark(), '!');
   assert.equal((await backend.items()).filter((i) => (i.url ?? '').startsWith('https://made-up.invalid/31/')).length, 0, 'none of them was saved');
 
   /* each button is described by what its line is called, and the list is named by its head: no words are added */
   const described = await options.evaluate(() => [...document.querySelectorAll('#not-saved-list li')].map((li) => document.getElementById(li.querySelector('button').getAttribute('aria-describedby')) === li.firstElementChild));
-  assert.deepEqual([described, await options.locator('#not-saved-list').getAttribute('aria-labelledby')], [[true, true, true], 'not-saved-line']);
+  assert.deepEqual([described, await options.locator('#not-saved-list').getAttribute('aria-labelledby')], [[true, true, true, true], 'not-saved-line']);
   assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved [aria-label], #not-saved [title]').length), 0);
+  /* extension#69: the line of the save with neither is made as the line with a title and no address is made (a span,
+     nothing to press), and its button is given to assistive technology the same way: called by its word, described
+     by the text of its own line */
+  const how = await made();
+  assert.deepEqual(how.map((h) => h.tag), ['A', 'A', 'SPAN', 'SPAN']);
+  assert.deepEqual(how[3], how[2], 'made as the other line that is not a link');
+  assert.deepEqual(how[3], { tag: 'SPAN', href: null, target: null, role: null, tabindex: null, describedByItsOwnLine: true, parts: 2 });
+  const told = await readOut();
+  console.log(`# found, the buttons of the four lines as the browser gives them to assistive technology, interface ${lang}: ${JSON.stringify(told.map((b) => b && { ...b, description: b.description?.slice(0, 60) ?? null }))}`);
+  assert.deepEqual(told, ['编造的第一页', long, '编造的文件页', UNTITLED[lang]].map((description) => ({ role: 'button', name: WORDS[lang].seen, description })));
 
-  /* "Got it" on the middle line, from the keyboard: that line goes, the others stay where they were, the head counts
-     two, and the keyboard is on the button of the line that took its place */
+  /* "Got it" on the second line, from the keyboard: that line goes, the others stay where they were, the head counts
+     three, and the keyboard is on the button of the line that took its place */
   await options.bringToFront();
   await options.locator('#not-saved-list li').nth(1).locator('button').focus();
   await options.keyboard.press('Enter');
-  await shows('two lines', lines(row('编造的第一页', 'https://made-up.invalid/31/first'), row('编造的文件页', null)));
-  assert.equal((await card()).head, await word('opt_not_saved', '2'));
+  await shows('three lines', lines(row('编造的第一页', 'https://made-up.invalid/31/first'), row('编造的文件页', null), untitled));
+  assert.equal((await card()).head, await word('opt_not_saved', '3'));
   assert.equal(await options.evaluate(() => [...document.querySelectorAll('#not-saved-list button')].indexOf(document.activeElement)), 1, 'the keyboard stays in the list');
   await sleep(600);
   assert.equal(await mark(), '!', 'lines are left: the mark stays');
   await gotIt(0);
-  await shows('one line', lines(row('编造的文件页', null)));
+  await shows('two lines', lines(row('编造的文件页', null), untitled));
+  await sleep(600);
+  assert.equal(await mark(), '!', 'two lines are left: the mark stays');
+  await gotIt(0);
+  /* extension#69: the one line left is the one of the save with neither, and the mark is there as long as it is */
+  await shows('one line, of the save with neither', lines(untitled));
   await sleep(600);
   assert.equal(await mark(), '!', 'one line is left: the mark stays');
   await gotIt(0);
@@ -577,22 +635,135 @@ test('the worker started again, and the browser started again with the same prof
 
 /* ---------------------------------------------------------------- 8 */
 
-test('a save that ended with neither a title nor an address has no line, and its "!" leaves after its five seconds, as before: a "!" that stays always has a line to show for it (extension#31)', T, async () => {
+test('a save that ended with neither a title nor an address keeps a line too: the settled words, not a link, and nothing that opens a tab; its "!" stays past its five seconds, as that of every other line; "Got it" takes the line and the mark away (extension#69; before, extension#31: no line, and the "!" left after its five seconds)', T, async () => {
   await fromTheStart();
   const bare = madeUp('neither-by-itself', { kind: 'text', text: '编造的又一段字，三十一', entry: 'context-menu', ...REFUSED });
   const items = (await backend.items()).length;
   const started = Date.now();
-  const whole = watch(() => mark(), MARK_MS + 3500, started);
+  const watched = MARK_MS + 3500;
+  const whole = watch(() => mark(), watched, started); // read from before it ends until well past the five seconds
   await goOut([bare]);
   const seen = await whole;
   const on = seen.find(([, v]) => v === '!')?.[0];
-  const off = seen.find(([ms, v]) => on !== undefined && ms > on && v !== '!')?.[0];
   const notified = await wouldNotify();
-  console.log(`# found, a save that ended with neither a title nor an address, interface ${lang}: the mark on the button ${JSON.stringify(seen)} ("!" stayed ${off - on} ms); the page ${JSON.stringify(await card())}; kept ${JSON.stringify((await stored('notSaved')) ?? [])}; handed to notifications ${notified.length}`);
-  assert.deepEqual(valuesOf(seen), ['', '!', ''], 'the mark came and went');
-  assert.ok(off - on > MARK_MS - 1000 && off - on < MARK_MS + 1500, `it stayed its five seconds: ${off - on} ms`);
-  assert.deepEqual(await card(), NO_LINES, 'no line: there is nothing it could show');
-  assert.deepEqual((await stored('notSaved')) ?? [], []);
+  const shown = await card();
+  const kept = (await stored('notSaved')) ?? [];
+  const how = await made();
+  const told = await readOut();
+  console.log(`# found, a save that ended with neither a title nor an address, interface ${lang}: the mark on the button ${JSON.stringify(seen)}, read until ${watched - on} ms after it came; the page ${JSON.stringify(shown)}; kept ${JSON.stringify(kept.map((l) => Object.keys(l).sort()))}; how the line is made ${JSON.stringify(how)}; its button as given to assistive technology ${JSON.stringify(told)}; handed to notifications ${notified.length}`);
+  /* the mark: there from now on, and still there well after the five seconds it had before */
+  assert.deepEqual(valuesOf(seen), ['', '!'], 'the mark came and did not go');
+  assert.ok(watched - on > MARK_MS + 1000, `read for more than a second past the five seconds it had before: ${watched - on} ms`);
+  /* the line: the settled words, as the catalogue has them, under a head that counts one */
+  assert.deepEqual(shown, lines(row(UNTITLED[lang], null)), 'one line: the words, and no link');
+  assert.equal(shown.rows[0].text, await word('opt_not_saved_untitled'));
+  assert.equal(shown.head, await word('opt_not_saved', '1'));
+  assert.equal(shown.rows[0].button, await word('opt_not_saved_seen'));
+  /* what is kept of it: its key and when it ended. Nothing else: there is no title and no address to keep, and
+     nothing of what was to be saved is kept */
+  assert.deepEqual(kept.map((l) => [l.key, Object.keys(l).sort().join()]), [[bare.key, 'at,key']]);
+  assert.ok(Date.now() - kept[0].at < 60000);
   assert.equal(notified.length, 1, 'said as before');
   assert.equal((await backend.items()).length, items, 'it was not saved');
+
+  /* not a link: a span with the button beside it; no anchor and nothing with an address or a link's role anywhere
+     in the card; the words cannot be reached with the keyboard */
+  assert.deepEqual(how, [{ tag: 'SPAN', href: null, target: null, role: null, tabindex: null, describedByItsOwnLine: true, parts: 2 }]);
+  assert.equal(await options.evaluate(() => document.querySelectorAll('#not-saved a, #not-saved [href], #not-saved [role="link"], #not-saved [tabindex]').length), 0);
+  /* pressing the words opens no tab and goes nowhere, and leaves the line and the mark */
+  await options.bringToFront();
+  const before = [context.pages().length, options.url()];
+  let opened = 0;
+  const counts = () => void opened++;
+  context.on('page', counts);
+  try {
+    await options.locator('#not-saved-list li > :first-child').click();
+    await sleep(800);
+  } finally {
+    context.off('page', counts);
+  }
+  assert.deepEqual([opened, context.pages().length, options.url()], [0, ...before], 'pressing the words opens nothing');
+  assert.deepEqual(await card(), lines(row(UNTITLED[lang], null)), 'and leaves the line');
+  assert.equal(await mark(), '!', 'and the mark');
+  /* its button, as the browser gives it to assistive technology: called by its word, described by the line's words
+     (as case 2 finds it for a line that has a title and no address) */
+  assert.deepEqual(told, [{ role: 'button', name: WORDS[lang].seen, description: UNTITLED[lang] }]);
+
+  /* "Got it": the line goes, the card with it, and the mark */
+  await gotIt(0);
+  await shows('the card gone', NO_LINES);
+  await until('the mark gone', async () => (await mark()) === '', 5000);
+  assert.deepEqual((await stored('notSaved')) ?? [], []);
+});
+
+/* ---------------------------------------------------------------- 9 */
+
+test('the line of a save with neither a title nor an address: opening the options page alone leaves the line and the "!" (this page loaded again, and a second options page); the worker started again puts the "!" back, and the line is on the page; only "Got it" takes them away (extension#69)', T, async () => {
+  await fromTheStart();
+  await goOut([madeUp('neither-and-the-page', { kind: 'text', text: '编造的再一段字，六十九', entry: 'context-menu', ...REFUSED })]);
+  const one = lines(row(UNTITLED[lang], null));
+  await shows('one line', one);
+  await until('the mark', async () => (await mark()) === '!');
+  assert.equal(((await stored('queue')) ?? []).length, 0, 'nothing waits: a worker that starts again has nothing to say');
+  const found = {};
+  const cardOf = (page) =>
+    page.evaluate(() => ({
+      seen: document.getElementById('not-saved').checkVisibility(),
+      head: document.getElementById('not-saved-line').textContent,
+      rows: [...document.querySelectorAll('#not-saved-list li')].map((li) => ({ text: li.firstElementChild.textContent, link: li.firstElementChild.tagName === 'A' ? li.firstElementChild.getAttribute('href') : null, button: li.querySelector('button')?.textContent ?? null })),
+    }));
+
+  /* the options page opened: this one loaded again, then a second one beside it. Each is given the time a mark that
+     says one sentence has, and a little more. */
+  await options.reload();
+  await options.waitForLoadState();
+  await until('a view', async () => (await view()) !== 'loading');
+  found.line_on_the_page_loaded_again = await shows('the line', one).then(() => true, () => false);
+  const second = await context.newPage();
+  try {
+    await second.goto(`chrome-extension://${id}/options.html`);
+    await second.waitForLoadState();
+    found.line_on_a_second_options_page = await until('the line on the second page', async () => JSON.stringify(await cardOf(second)) === JSON.stringify(one), 8000).then(() => true, () => false);
+    const opened = Date.now();
+    const meanwhile = await watch(() => mark(), MARK_MS + 1200, opened);
+    found.mark_while_the_pages_were_open = valuesOf(meanwhile);
+    found.line_after_that = JSON.stringify(await cardOf(second)) === JSON.stringify(one) && JSON.stringify(await card()) === JSON.stringify(one);
+  } finally {
+    await second.close().catch(() => {});
+  }
+  await options.bringToFront();
+  found.kept_after_that = ((await stored('notSaved')) ?? []).map((l) => Object.keys(l).sort().join());
+
+  /* the worker: stopped the way the browser stops it, and woken by the next thing that happens (as case 7 does). The
+     mark is taken off by hand first, so that only the waking worker can have put it back. */
+  await inWorker(() => void (globalThis.keBefore = true));
+  found.set_off_by_hand = await options.evaluate(() => chrome.action.setBadgeText({ text: '' }).then(() => chrome.action.getBadgeText({})));
+  const cdp = await context.newCDPSession(options);
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const target = targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(id));
+  found.stopped = await cdp.send('Target.closeTarget', { targetId: target.targetId }).then((r) => r.success !== false, (e) => `refused: ${e.message}`);
+  await cdp.detach().catch(() => {});
+  await sleep(500);
+  found.a_new_worker = await until('a worker that does not know the first', () => inWorker(() => globalThis.keBefore !== true), 15000).catch(() => false);
+  found.mark_with_the_worker_back = await until('the mark', async () => ((await mark()) === '!' ? '!' : null), 5000).catch(() => mark());
+  found.line_with_the_worker_back = JSON.stringify(await card()) === JSON.stringify(one);
+  console.log(`# found, the line of a save with neither a title nor an address over opened options pages and a worker that starts again, interface ${lang}: ${JSON.stringify(found)}`);
+  assert.deepEqual(found, {
+    line_on_the_page_loaded_again: true,
+    line_on_a_second_options_page: true,
+    mark_while_the_pages_were_open: ['!'],
+    line_after_that: true,
+    kept_after_that: ['at,key'],
+    set_off_by_hand: '',
+    stopped: true,
+    a_new_worker: true,
+    mark_with_the_worker_back: '!',
+    line_with_the_worker_back: true,
+  });
+
+  /* only "Got it" takes them away */
+  await gotIt(0);
+  await shows('the card gone', NO_LINES);
+  await until('the mark gone', async () => (await mark()) === '', 5000);
+  assert.deepEqual((await stored('notSaved')) ?? [], []);
 });

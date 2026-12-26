@@ -21,15 +21,16 @@ const web = (url: string | undefined): url is string => typeof url === 'string' 
     the page, and the line's head says no more than "not saved". */
 export const leavesLine = (_ended: Ended): boolean => true;
 
-/** The line for a save that ended without being saved; null when it leaves none: an ending that leaves no line
-    (`leavesLine`), or a save that has nothing a line could show (no title and no web address: a selection or a
-    picture taken from a page that is not a web page and has no title; it is said as before, and only so). */
+/** The line for a save that ended without being saved; null only for an ending that leaves no line (`leavesLine`).
+    extension#69: a save that has neither a title nor a web address (a selection or a picture taken from a page
+    that is not a web page and has no title) keeps a line too. There is nothing of it to keep but its key and when
+    it ended, so that is all its line holds; what the page writes on such a line is the catalogue's own words
+    (`lineShows`). Before, it left no line and its "!" went after five seconds. */
 export function lineOf(ended: Ended, now: number): NotSaved | null {
   if (!leavesLine(ended)) return null;
   const { key, request } = ended.entry;
   const title = (request.title ?? '').trim();
   const url = web(request.url) ? request.url : undefined;
-  if (!title && !url) return null;
   return { key, ...(title ? { title } : {}), ...(url ? { url } : {}), at: now };
 }
 
@@ -46,7 +47,9 @@ export function withoutLine(lines: NotSaved[], key: string): NotSaved[] {
 }
 
 /** What a line shows, and where its link goes. `text`: the title; without one, the address itself. `href`: the web
-    address; null when there is none, and then the text is not a link (there is no page to go back to). */
+    address; null when there is none, and then the text is not a link (there is no page to go back to).
+    extension#69: a line with neither has `text` '' and `href` null. The page then writes the catalogue's words for
+    such a line (`opt_not_saved_untitled`), and they are not a link. */
 export function lineShows(line: NotSaved): { text: string; href: string | null } {
   const href = web(line.url) ? line.url : null;
   return { text: (line.title ?? '').trim() || href || '', href };

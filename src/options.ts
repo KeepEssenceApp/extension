@@ -199,7 +199,10 @@ let listed: string | null = null; // the lines this page shows now; the list is 
     the worker to take the line away (it is the only one that writes them); the page then follows what is stored,
     as it does everywhere else.
     Every button has the same word, so each is described by what its line is called (for a screen reader; no words
-    are added for it). A button pressed from the keyboard leaves the keyboard on the button that takes its place. */
+    are added for it). A button pressed from the keyboard leaves the keyboard on the button that takes its place.
+    extension#69: a save that had neither a title nor a web address has a line too. It has nothing of its own to be
+    called by, so the line says the catalogue's words for it. They are not a link, and the button is described by
+    them as by any line that is not a link. */
 function notSaved(lines: NotSaved[]): void {
   const now = JSON.stringify(lines.map((l) => [l.key, l.title, l.url]));
   if (now === listed) return;
@@ -219,7 +222,7 @@ function notSaved(lines: NotSaved[]): void {
         link.rel = 'noopener noreferrer';
         name = link;
       } else name = document.createElement('span');
-      name.textContent = text;
+      name.textContent = text || t('opt_not_saved_untitled');
       name.id = `not-saved-name-${i}`;
       const seen = document.createElement('button');
       seen.className = 'ghost';
