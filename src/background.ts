@@ -6,6 +6,8 @@
      pages, the web store) a badge on the button and a system notification say the same words.
    - A queued save that ended without being saved keeps a line on the options page, and the
      button keeps the mark "!", until the user has pressed "Got it" on every line (extension#31).
+     A line stays seven days at the most; then it goes by itself, and the mark with the last one
+     (extension#73).
    - "Saved" is said only after the core answered. A save that could not leave, or that the core
      could not answer just now (5xx, 429, or 409 while it still works on the same key), is queued
      in chrome.storage.local and the sentence says so; it goes out later, silently. Only the
@@ -22,7 +24,7 @@ import { imageFrames } from './lib/frames.ts';
 import { fromBase64, prepareImage } from './lib/image.ts';
 import { imageAsLink, menuTarget, MENUS, nameOf, pageProblem, pageRequest, selectionOf, type Entry, type MenuInfo, type NoSave } from './lib/items.ts';
 import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
-import { lineOf, withLine, withoutLine } from './lib/notsaved.ts';
+import { keptAt, lineOf, withLine, withoutLine } from './lib/notsaved.ts';
 import { enqueue, flush, onDirect, onReplay, type Ended, type Refusal } from './lib/queue.ts';
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
@@ -78,8 +80,12 @@ const markColours = async (on: { tabId?: number }): Promise<void> => {
     ended without being saved still has its line on the options page (lib/notsaved.ts), nothing otherwise. It is put
     there when the lines change and whenever the worker wakes: a browser that starts again has no mark left. A mark
     that says one sentence (`elsewhere`) stands in its place for its five seconds, on the whole button or on one tab,
-    and then this one is back. */
+    and then this one is back.
+    extension#73: a change of the lines that is under way is written first, and then the mark is looked at. So when
+    the worker starts and takes out the lines that have been there seven days (`tidy`), the mark is put back from
+    what is left: with the last line gone there is no mark. */
 async function standing(): Promise<void> {
+  await lines;
   const { notSaved = [] } = await read('notSaved');
   try {
     if (notSaved.length) await markColours({});
@@ -216,16 +222,28 @@ const gaveUp = (tabId: number | undefined, entry: PendingSave) => {
 let lines: Promise<unknown> = Promise.resolve();
 /** extension#31. One change to the stored lines at a time; this worker is the only one that writes them (the options
     page asks for a line to be taken away with a message), so a line that is added while another is taken away is
-    not lost. */
+    not lost.
+    extension#73: whenever the lines are read here they are read as they are to be kept now (lib/notsaved.ts,
+    `keptAt`): without the lines that have been there seven days, and without the `user:password@` part of an
+    address that was kept with one. What is written is that, so every change of the lines takes those out of what
+    is stored too: a line added, a line taken away with "Got it", and `tidy`, which changes nothing else. */
 function withLines(change: (lines: NotSaved[]) => NotSaved[]): Promise<void> {
   const next = lines.then(async () => {
     const { notSaved = [] } = await read('notSaved');
-    const out = change(notSaved);
+    const out = change(keptAt(notSaved, Date.now()));
     if (out !== notSaved) await write({ notSaved: out });
   });
   lines = next.catch(() => {});
   return next;
 }
+
+/** extension#73. The lines that have been there seven days are taken out of what is stored, and nothing else is
+    changed (`withLines`). Nothing is said: no sentence, no mark of its own, no notification. When the last line
+    goes this way, the "!" goes with it, as it does whenever the stored lines change (`standing`, below). There is
+    no timer for it (the worker does not live that long, and the extension asks for no permission to be woken):
+    it is done when the worker starts, when the browser starts, when the extension is installed or updated, when
+    the options page has read a line that is to go, and with every other change of the lines. */
+const tidy = (): Promise<void> => withLines((kept) => kept).catch(() => {});
 
 /** A queued save ended without being saved: never quietly. Nobody may be looking at the page it came from by now,
     so it is said where a page cannot show it (the mark on the button and a system notification).
@@ -465,9 +483,13 @@ async function menus(): Promise<void> {
 
 chrome.runtime.onInstalled.addListener((details) => {
   void menus();
+  void tidy(); // extension#73: a new version reads the lines an older one kept
   if (details.reason === 'install') void chrome.runtime.openOptionsPage(); // first use: connecting starts there
 });
-chrome.runtime.onStartup.addListener(() => void menus());
+chrome.runtime.onStartup.addListener(() => {
+  void menus();
+  void tidy(); // extension#73: every time the browser starts
+});
 chrome.action.onClicked.addListener((tab) => void pressed(tab, 'toolbar'));
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'save-page') void pressed(tab, 'shortcut');
@@ -480,9 +502,13 @@ chrome.runtime.onMessage.addListener((m: { type?: string; id?: string; save?: bo
   else if (m?.type === 'ke-seen' && typeof m.key === 'string') {
     const key = m.key; // the options page: "Got it" was pressed on the line of this save (extension#31)
     void withLines((kept) => withoutLine(kept, key));
-  }
+  } else if (m?.type === 'ke-tidy') void tidy(); // the options page read a line that is to go (extension#73)
   return false;
 });
+
+/* extension#73: whenever the worker starts, the lines that have been there seven days go. Asked for before the mark
+   is looked at for the first time, which waits for it (`standing`). */
+void tidy();
 
 /* extension#31: the mark that stays follows the stored lines, whoever changed them (the last line taken away, the
    lines dropped with the queue when the address is changed), and is put back whenever the worker wakes */

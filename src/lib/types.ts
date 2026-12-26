@@ -89,7 +89,9 @@ export interface PendingSave {
     of the page it was pressed on and that page's address (for a link: the link's own address), the save's key (by
     which the line is taken away), and when it ended. Nothing of what was to be saved is kept: no text, no picture.
     extension#69: a save that has neither a title nor a web address keeps a line too, of its key and when it ended
-    only. */
+    only.
+    extension#73: the address is kept without its `user:password@` part, and a line is kept seven days at the most,
+    counted from `at` (lib/notsaved.ts). */
 export interface NotSaved {
   key: string;
   title?: string;
