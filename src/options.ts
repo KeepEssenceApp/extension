@@ -147,14 +147,31 @@ const disconnectSays = (waiting: boolean): void => {
   $('disconnect').textContent = t(waiting ? 'opt_disconnecting' : 'opt_disconnect');
 };
 
+/** extension#68. The press of "Disconnect" whose answer this page waits for, and the connection it was pressed on:
+    the credential its request carries ('' when there was none; null until that has been read). null when the page
+    waits for no answer. From a press until its answer is back the button is disabled, so there is one at the most.
+    The page stops waiting for it, too, when it comes to show another connection than the one the button was pressed
+    on (this browser was revoked, found out, and was connected again with a new code; `init`): a person who wants to
+    disconnect is not held up by an answer that does not come. The button can then be pressed at once, for the
+    connection the page shows, and the answer that is still out is dropped: when it comes, nothing is done with it. */
+let waitsFor: { on: string | null } | null = null;
+
 $('disconnect').addEventListener('click', async () => {
   const button = $<HTMLButtonElement>('disconnect');
+  const press: NonNullable<typeof waitsFor> = { on: null };
+  waitsFor = press;
   button.disabled = true;
   disconnectSays(true);
   show($('disconnect-error'), null);
   const server = await serverAddress();
   const { credential } = await read('credential');
+  press.on = credential ?? '';
   const r = await api.revokeThisDevice({ server, lang, credential });
+  /* extension#68. An answer the page no longer waits for is dropped here, before anything is done with it: the
+     button and its word are left as they are (they may belong to a press on the connection the page shows now),
+     nothing is written under the button, and nothing that is stored is read or changed. It is not asked again. */
+  if (waitsFor !== press) return;
+  waitsFor = null;
   button.disabled = false;
   disconnectSays(false);
   /* extension#59. The answer is about the connection the button was pressed for. When this browser no longer holds
@@ -281,9 +298,17 @@ async function init(): Promise<void> {
     show($('disconnect-error'), null);
     /* extension#62. "Disconnecting…" is about the connection the button was pressed for as well. An answer can still
        be out when this page shows another connection (revoked, found out, connected again with a new code): the
-       button then has its own word again, at once. Whether it can be pressed is not touched here: it stays disabled
-       until that answer is back, as it was before. A change that leaves the connection as it is leaves the word. */
+       button then has its own word again, at once. A change that leaves the connection as it is leaves the word. */
     disconnectSays(false);
+    /* extension#68. And the button can be pressed again, at once: the page shows a connection, and it is not the one
+       the button was pressed on, so the page no longer waits for that answer (`waitsFor`). Not while no connection
+       is shown: the button is not on the page then, and it stays as it was until a connection is shown again or
+       the answer is back. Not for the connection the button was pressed on either: that answer is still waited
+       for. */
+    if (connection && waitsFor && waitsFor.on !== null && waitsFor.on !== connection) {
+      waitsFor = null;
+      $<HTMLButtonElement>('disconnect').disabled = false;
+    }
   }
   shown = connection;
 
