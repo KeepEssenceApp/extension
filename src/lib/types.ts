@@ -71,7 +71,8 @@ export interface PreparedImage {
   content_type: 'image/webp';
 }
 
-/** One save as the user triggered it. `key` is the Idempotency-Key and never changes on a retry. */
+/** One save as the user triggered it. `key` is the Idempotency-Key and never changes on a retry.
+    extension#81: the address in `request` is without its `user:password@` part (lib/address.ts). */
 export interface PendingSave {
   key: string;
   request: SaveRequest;
