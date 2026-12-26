@@ -68,6 +68,8 @@
   "opt_not_saved": { "message": "$1 not saved:" },
   "opt_not_saved_seen": { "message": "Got it" },
   "opt_not_saved_untitled": { "message": "An item with no title" },
+  "opt_not_saved_next": { "message": "Open a title to go back to that page and save it again. Once it’s saved, or you no longer want it, press Got it." },
+  "opt_not_saved_next_nolink": { "message": "Once you’ve saved it again, or you no longer want it, press Got it." },
   "opt_advanced": { "message": "A KeepEssence you host yourself" },
   "opt_server_label": { "message": "KeepEssence address" },
   "opt_server_hint": { "message": "Change it only if you host your own. The browser asks once whether the extension may reach it; after a change you connect again, and queued items are not carried over." },

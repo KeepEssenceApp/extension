@@ -202,7 +202,11 @@ let listed: string | null = null; // the lines this page shows now; the list is 
     are added for it). A button pressed from the keyboard leaves the keyboard on the button that takes its place.
     extension#69: a save that had neither a title nor a web address has a line too. It has nothing of its own to be
     called by, so the line says the catalogue's words for it. They are not a link, and the button is described by
-    them as by any line that is not a link. */
+    them as by any line that is not a link.
+    extension#71: the sentence that counts the lines is the card's heading. Under it one small line says what to do
+    next: to open a title, go back to that page and save it again, then press the button. Opening a title is only
+    possible on a line that is a link, so when no line is one the small line is the shorter sentence that leaves
+    that part out. Which of the two it is, is decided here every time the lines change, as the list is. */
 function notSaved(lines: NotSaved[]): void {
   const now = JSON.stringify(lines.map((l) => [l.key, l.title, l.url]));
   if (now === listed) return;
@@ -211,6 +215,8 @@ function notSaved(lines: NotSaved[]): void {
   const held = [...list.querySelectorAll('button')].findIndex((b) => b === document.activeElement);
   $('not-saved').hidden = lines.length === 0;
   $('not-saved-line').textContent = lines.length ? t('opt_not_saved', String(lines.length)) : '';
+  const linked = lines.some((line) => lineShows(line).href !== null);
+  $('not-saved-next').textContent = !lines.length ? '' : linked ? t('opt_not_saved_next') : t('opt_not_saved_next_nolink');
   list.replaceChildren(
     ...lines.map((line, i) => {
       const { text, href } = lineShows(line);
@@ -234,8 +240,39 @@ function notSaved(lines: NotSaved[]): void {
       return row;
     }),
   );
+  tips();
   if (held >= 0) list.querySelectorAll('button')[Math.min(held, lines.length - 1)]?.focus();
 }
+
+/** extension#71. Whether what a line shows is cut: its text, laid out on its one line, is wider than the room the
+    line has for it (options.css gives it the room the button leaves and ends it with "…" there). Both widths are
+    the browser's own, as it laid the line out, in fractions of a pixel: nothing is counted and no width is written
+    anywhere. Fractions, because the room is seldom a whole number of pixels and a text that is over by less than
+    one pixel is cut all the same: it is drawn with its "…". The two whole-pixel sizes an element has for this are
+    rounded and are equal there, so they say that it fits (measured, docs/pitfalls.md). This is the one place where
+    this page asks the browser for a size, and it only asks: it changes nothing. */
+function cut(name: HTMLElement): boolean {
+  const whole = document.createRange();
+  whole.selectNodeContents(name);
+  return whole.getBoundingClientRect().width > name.getBoundingClientRect().width;
+}
+
+/** extension#71. A line that is cut gets the browser's own small note on hover, and the note says the whole of what
+    the line shows: it is taken from the text of the line itself, whatever that is (a title, an address, the words of
+    a line that has neither), never from anything else that is kept of the save. A line that is not cut has none.
+    This is looked at again whenever the lines are built and whenever the list gets wider or narrower (the window
+    was made so, or the card came into view), so that it stays true: the observer below is told of every change of
+    the list's size, at most once for each picture the browser draws, and a list that is not on the page has no
+    size. Every line is measured before any is written to: reading and writing do not take turns. */
+function tips(): void {
+  const names = [...$('not-saved-list').querySelectorAll<HTMLElement>('li > :first-child')];
+  const cutOnes = new Set(names.filter((name) => cut(name)));
+  for (const name of names) {
+    if (cutOnes.has(name)) name.setAttribute('title', name.textContent ?? '');
+    else name.removeAttribute('title');
+  }
+}
+new ResizeObserver(tips).observe($('not-saved-list'));
 
 /* ---------------------------------------------------------------- the address */
 

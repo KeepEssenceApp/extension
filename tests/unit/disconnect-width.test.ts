@@ -61,9 +61,38 @@ test('the two words in the stylesheet are the catalogue\'s own entries, the ones
   assert.ok(read('manifest.json').includes('"default_locale": "en"'), 'the extension has a catalogue for the browser to read');
 });
 
-test('nothing measures the button or writes a width for it: the page\'s script reads no size and sets no style, and the document has the button and its hint as they were (extension#66)', () => {
+test('nothing measures the button or writes a width for it: the page\'s script sets no style and writes no width, and it asks the browser for a size in one function only, which is asked whether the text of a line of the "not saved" card fits its box and changes nothing (extension#71); the document has the button and its hint as they were (extension#66)', () => {
   const options = read('options.ts');
-  assert.ok(!/\.style\b|offsetWidth|clientWidth|scrollWidth|getBoundingClientRect|getComputedStyle|setProperty/.test(options), 'the script neither measures nor styles anything');
+  /* extension#71. A line of the "not saved" card that is cut gets the browser's own tooltip, and whether a line is
+     cut is what the browser laid out: a stylesheet cannot write an attribute, so a script has to ask. One function
+     asks, `cut`. It is taken out of the script here, whole, and the rest is held as it was held before, by the same
+     list of words. Before extension#71 that list was held over the whole script, with no exception. */
+  const cut = /\nfunction cut\(name: HTMLElement\): boolean \{\n[\s\S]*?\n\}\n/.exec(options)?.[0] ?? '';
+  assert.ok(cut.length > 60 && cut.length < 400 && options.split('function cut(').length - 1 === 1, 'the one function that asks, declared once');
+  const rest = options.replace(cut, '\n');
+  assert.equal(rest.length, options.length - cut.length + 1, 'taken out once');
+  assert.ok(!/\.style\b|offsetWidth|clientWidth|scrollWidth|getBoundingClientRect|getComputedStyle|setProperty/.test(rest), 'outside that function the script neither measures nor styles anything');
+  /* inside it: one word of that list and no other. The two whole-pixel sizes stay out of the script altogether:
+     they are rounded, and miss a text that is over its box by less than a pixel (measured, docs/pitfalls.md). */
+  assert.ok(!/\.style\b|offsetWidth|clientWidth|scrollWidth|getComputedStyle|setProperty/.test(options), 'none of the other words anywhere in the script, that function included');
+  assert.equal(cut.split('getBoundingClientRect').length - 1, 2, 'asked twice: how wide the text is, and how much room it has');
+  assert.equal(cut.split('getBoundingClientRect().width').length - 1, 2, 'each time for the width and nothing else');
+  assert.ok(!/\.(height|left|right|top|bottom|x|y)\b/.test(cut), 'no other side of a box is looked at');
+  /* what it reads is compared on the spot and kept nowhere; it writes nothing and changes nothing */
+  assert.ok(cut.includes('  return whole.getBoundingClientRect().width > name.getBoundingClientRect().width;\n}\n'), 'the two widths are compared where they are read, and that is what the function says');
+  assert.deepEqual(cut.match(/[^=!<>]=[^=>]/g)?.length ?? 0, 1, 'one name is given a value in it: the range over the line\'s text');
+  assert.ok(cut.includes('  const whole = document.createRange();\n  whole.selectNodeContents(name);\n'));
+  assert.ok(!/setAttribute|removeAttribute|toggleAttribute|textContent|classList|dataset|hidden|append|prepend|remove\(|replace|insert|focus|scroll|storage|sendMessage|\bt\(/.test(cut), 'it sets no attribute, writes no text, moves nothing and stores nothing');
+  /* asked from one place: where the tooltips of the lines are set, for the names of the lines of that card */
+  assert.equal(options.split('cut(').length - 1, 2, 'declared once and called once');
+  const tips = /\nfunction tips\(\): void \{\n[\s\S]*?\n\}\n/.exec(options)?.[0] ?? '';
+  assert.ok(tips.includes("  const names = [...$('not-saved-list').querySelectorAll<HTMLElement>('li > :first-child')];\n  const cutOnes = new Set(names.filter((name) => cut(name)));\n"), 'called for what each line of the "not saved" card shows, and for nothing else');
+  /* neither of the two has anything to do with the button "Disconnect", or with any button */
+  assert.ok(!/disconnect|button/i.test(cut + tips), 'no button is named where a size is asked for or a tooltip is set');
+  /* and no width is written by the script, anywhere: the word stands only in those two readings */
+  const code = options.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal(code.split(/width/i).length - 1, 2, 'the only widths the script names are the two it reads');
+  assert.ok(!/\d\s*px\b|['"`]\d+(\.\d+)?(px|em|rem|%)['"`]/.test(code), 'no length is written in the script');
   const html = read('options.html');
   assert.ok(
     html.includes('      <div class="row">\n        <button id="disconnect" class="ghost" data-i18n="opt_disconnect"></button>\n        <span class="hint" data-i18n="opt_disconnect_hint"></span>\n      </div>\n'),
