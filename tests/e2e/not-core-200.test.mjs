@@ -30,8 +30,9 @@ const NOT_CORE = {
   zh: '还没存入，排着队。现在连不上 KeepEssence，连上后自动存入，不用再点。',
   en: 'Not saved yet, queued. KeepEssence can’t be reached right now; it’ll be saved automatically once it can. No need to press again.',
 };
-/* The options page's line while such a save waits: the one that was there (extension#13), which fits here too. */
-const QUEUED_LINE = { zh: '有 1 条排着队，会自动存入。', en: '1 queued; they’ll be saved automatically.' };
+/* The options page's line while such a save waits: the one that was there (extension#13), which fits here too. Its
+   English wording is that of extension#31 (extension#13 comment 7865428585): one item is not "they". */
+const QUEUED_LINE = { zh: '有 1 条排着队，会自动存入。', en: '1 queued, to be saved automatically.' };
 
 async function sw() {
   await options.evaluate(() => chrome.runtime.sendMessage({ type: 'ke-ping' }).catch(() => {}));

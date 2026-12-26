@@ -12,7 +12,10 @@
 
 - **service worker 随时会被浏览器停掉。** 内存里什么都不能指望：排着队的条目在 `chrome.storage.local`，等回答的「像密码」提问在 `chrome.storage.session`（只在内存里，可能是密码的东西等回答时不落盘）。
 - **没有 `alarms` 权限，重试靠定时器。** 有条目排着队时每 20 秒试一次；定时器里调用扩展接口会让 worker 继续活着。worker 被停掉之后，靠 `online` 事件、浏览器启动、下一次点击再醒。要更稳得加 `alarms` 权限。
-- **联着网、核心一时接不了的存入也排队，只有核心自己的拒绝才结束一条存入（extension#13、#14）。** 没带回任何东西、5xx、429：排队重发，没有时限。4xx 要带核心的 `error.code` 才算核心的拒绝、才从队列里拿掉；不带的（挡在前面的网关自己的页面、空的应答）说明不了这条存入，条目留着。存入那一步的 409 是核心还在处理同一个 `Idempotency-Key`（它占两分钟）：留着，同一个 key、同一份内容，两分钟内不再发（只看状态码，不比那句话）；连续第 6 次 409 才放弃，离第一次至少 10 分钟，放弃时出标记和系统通知，说扩展自己的那一句（`gave_up_busy`），不说 409 带来的那句。**这 10 分钟是下限，不是准点**：worker 没在跑的时候（浏览器关了、电脑睡了、被浏览器停了）到不了点，下次醒来接着发、接着数；条目一直在队列里，不会不声不响地没了。判断都在 `src/lib/queue.ts`（`verdict`、`onDirect`、`onReplay`、`flush`）。要不要加 `alarms` 见 extension#30。
+- **联着网、核心一时接不了的存入也排队，只有核心自己的拒绝才结束一条存入（extension#13、#14）。** 没带回任何东西、5xx、429：排队重发，没有时限。4xx 要带核心的 `error.code` 才算核心的拒绝、才从队列里拿掉；不带的（挡在前面的网关自己的页面、空的应答）说明不了这条存入，条目留着。存入那一步的 409 是核心还在处理同一个 `Idempotency-Key`（它占两分钟）：留着，同一个 key、同一份内容，两分钟内不再发（只看状态码，不比那句话）；连续第 6 次 409 才放弃，离第一次至少 10 分钟，放弃时出标记和系统通知，说扩展自己的那一句（`gave_up_busy`），不说 409 带来的那句；标记不再是 5 秒就走，选项页还留一行（extension#31，见下一条）。**这 10 分钟是下限，不是准点**：worker 没在跑的时候（浏览器关了、电脑睡了、被浏览器停了）到不了点，下次醒来接着发、接着数；条目一直在队列里，不会不声不响地没了。判断都在 `src/lib/queue.ts`（`verdict`、`onDirect`、`onReplay`、`flush`）。要不要加 `alarms` 见 extension#30。
+- **排着队的存入没存成就结束了的，在选项页留一行；整个按钮上的「!」留到这些行都清掉为止（extension#31）。** 以前只有 5 秒的「!」（量过：4998 ms）和一条系统通知，人不在场就什么都没留下。现在两种结束都留行：连续第 6 次 409 放弃的，和重发时核心自己拒绝的；哪种结束留行只在一处定（`src/lib/notsaved.ts` 的 `leavesLine`）。刚按下去当场被拒的不留（页面里已经说了）；标题和地址都没有的也不留（没有可显示的东西）。存下来的只有标题、地址、那条存入的 key 和结束的时刻（`chrome.storage.local` 的 `notSaved`，最多 100 行，和队列的上限同一个数；要存的内容不留）。**只有 service worker 写这一项**：选项页按那个按钮是发 `ke-seen` 消息，自己不写；两边都写的话，一边加行一边清行会丢行。断开、重新接入、发现被撤销都不动这些行，改地址时和队列一起清掉（和队列的做法一样）。
+- **整个按钮的标记要在 worker 每次醒来时重放一次（extension#31）。** 量过（Chromium 159）：worker 被停掉，整个按钮的标记还在；浏览器关掉重开，标记没了，`chrome.storage.local` 还在。所以 `standing()` 在 `chrome.storage.onChanged`（`notSaved` 变了）里调一次，worker 一醒也调一次。说一句话的临时标记（`elsewhere`）5 秒到了不是清空，是回到 `standing()`。
+- **标签页自己的标记到时间要「拿掉」，不能设成空字（extension#31）。** `setBadgeText({ tabId, text: '' })` 给这个标签页留下一个空的标记，它盖在整个按钮的标记上面，这个标签页上就看不到「!」了；`setBadgeText({ tabId })`（不带 `text`，或 `text: null`）才是拿掉标签页自己的，整个按钮的标记重新露出来。
 - **这一页存过了，核心就什么都不加，请求里带的选中文字也不加（extension#39）。** 按钮和快捷键发的是 `kind: link`，选中的字放在 `text` 里；核心按地址判重，答 `duplicate` 时不看 `text`。所以答了 `duplicate` 而请求里带着字，扩展接着把字照右键那条路单独发一条 `kind: text`（来源还是这一页，自己的 `Idempotency-Key`），再用一句话把两件事一起说。文字核心自己也判重（同样的字、原来那条还在就是 `duplicate`，不管是从哪一页存的）；带着同样字的链接不算那段文字存过。排着队的那一条后来才答 `duplicate` 时，字不会另存（这个口子还在）。
 - **`chrome.scripting.executeScript({ func })` 传的是函数的源码。** `src/page.ts` 里的函数不能引用函数体外的任何东西，构建时不能压缩改名（`build.mjs` 里 `minify: false`）。
 - **`chrome.permissions.request` 必须在点击的处理函数里直接调用**，前面不能有 `await`，否则浏览器不弹提问，直接失败。
@@ -37,6 +40,7 @@
 - **`Extensions.triggerAction` 要在浏览器级的会话上调，`targetId` 要用 `tab` 类型的目标**，用页面的目标会报 `Action can only be triggered on a tab target`。
 - **Playwright 不许启动参数里出现不带 `-` 的词**（它当成要打开的网页），所以 Mac 上不能用 `-AppleLanguages (zh-CN)` 换语言。`KE_LANG=zh` 的做法是测试构建把中文的消息文件放到浏览器会去找的位置。
 - **上一句话还没消失时，下一句已经来了。** 断言那一句话之前先等到它变成期望的那句。
+- **用例里要真的停掉 service worker，用 `Target.closeTarget`。** 从选项页的调试会话 `Target.getTargets` 里找到 `type` 是 `service_worker` 的目标，再 `Target.closeTarget`。`ServiceWorker.stopAllWorkers` 在这里停不掉（5 秒后还是原来那个）。停没停掉，看事先放在 worker 里的一个全局变量还在不在（`tests/e2e/not-saved-lines.test.mjs` 最后一条）。
 - **这个仓库的提交会过 gitleaks。** 「像密码」的测试样例要写成看起来不像真凭据的样子（重复的字符），不要关掉扫描。
 - **核心的开发端口 8791 在 Cheney 的 Mac 上被别的服务占着**（2026-11-24 看到的是 `browser-relay` 的 `relay/server.mjs`，对 `/v1/meta` 回 `{"error":"not found"}`）。对着真的核心跑之前先确认 8791 上答话的是核心。
 - 本机的 `rm`、`cp` 是带确认的别名，脚本里用 `command rm -f`、`command cp -f`。`cp` 覆盖已有文件时也会问，没人答就是「不覆盖」、文件原样不动，还原备份时很容易以为已经还原了：还原后 `diff` 一次。

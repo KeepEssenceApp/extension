@@ -27,6 +27,15 @@ button:disabled { opacity: .5; cursor: default; }
 .row .hint { margin: 0; }
 .code { margin: 18px 0 10px; min-height: 60px; font-size: 44px; line-height: 60px; font-weight: 700; letter-spacing: .08em; font-variant-numeric: tabular-nums; user-select: all; }
 .code.off { color: var(--ke-text-3); text-decoration: line-through; }
+/* extension#31: one line for each save that ended without being saved; what it is called takes the room there is and
+   is cut with "…" where it does not fit, "Got it" stays whole at the right */
+#not-saved-line { margin: 0; }
+#not-saved-list { list-style: none; margin: 0; padding: 0; }
+#not-saved-list li { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+#not-saved-list li > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#not-saved-list a { color: var(--ke-text); }
+#not-saved-list a:focus-visible { outline: 2px solid var(--ke-text); outline-offset: -2px; }
+#not-saved-list button { flex: none; }
 .view { display: none; }
 [data-view="connected"] #view-connected, [data-view="connect"] #view-connect, [data-view="grant"] #view-grant { display: block; }
 [hidden] { display: none !important; }
