@@ -17,9 +17,37 @@
         letter. Then the button is pressed: one code, asked for by the press
      2  the same after a code that ran out
      3  the same after a code that could not be fetched
+     4  connected, and the queue changes, it alone: the page reads the connection and the queue from what is
+        stored, them alone, writes nothing and sends nothing; the small line that says what waits is, to the
+        letter, that of an options page opened at that moment; an address typed and not saved stays
+     5  "Refused…" is said, and the lines of the saves that were not saved and the queue change in one writing:
+        both are drawn, "Refused…" stays, no further code. Then the two changes another options tab makes when
+        the address is changed there, one after the other: after them the page is what an options page opened at
+        that moment is
+     6  the lines change together with the connection, or with the address: the page does all that it does when
+        it is opened, as before. So does a change of the address alone, and the connection going away
 
    Cases 1 to 3 are the failing control. They were written before the script was changed and were red on the
-   script as it was (main, de2d2f4), each at the one assertion that reads the four things together.
+   script as it was (main, de2d2f4), each at the one assertion that reads the four things together. They are here
+   as they were written then, to the letter; what cases 4 to 6 need beyond them stands after case 3.
+
+   What was changed: the page follows a change of the queue with what it says about the saves that wait, drawn
+   from what is stored now, and no longer with all that it does when it is opened. That holds for every such
+   change, whoever made it and whatever the page says at the moment, so it is the same for the three sentences of
+   cases 1 to 3. A change of the connection or of the address is followed as before, whatever else changed with
+   it (case 6).
+
+   Cases 5 and 6 are what the look at extension PR #82 asked for (its comment 8102113707: a change of the lines
+   together with another name was held by the text of the script alone). Which writings are whose: the worker
+   writes the queue and the lines in two writings, never in one. The one writing of this extension that changes
+   both is the options page's own, when the address is changed (it takes away the connection, the rules, the queue
+   and the lines together, and writes the new address after that, by itself). In cases 5 and 6 such writings are
+   made from another page of the extension: the same names in one writing, as that tab would write them. The one
+   writing of case 6 that has the lines and the address together is made up by the case: the extension never
+   writes those two together.
+
+   In case 4 the saves that wait are put into what is stored by the case, each held back by a time that no case
+   reaches, so that the worker sends nothing while the case reads.
 
    A save pressed in another tab. An automated browser cannot press the toolbar button, so the test build has an
    entry for it by the tab's id (src/background.ts, `keTest`), as in tests/e2e/extension.test.mjs. The tab is a tab
@@ -443,5 +471,256 @@ test('the page says that no code was got, and a save is pressed in another tab: 
     backend.fake.state.inFront = null;
     console.log(`# found, a code that was not fetched and a save pressed in another tab, interface ${lang}: ${JSON.stringify(found)}`);
     await nothingWaits();
+  }
+});
+
+/* ================================================================ what cases 4 to 6 need beyond the control */
+
+const DAY = 24 * 60 * 60 * 1000;
+/** waited where a case only lets the page finish what it was told */
+const SETTLED = 600;
+const keptKeys = async () => ((await stored('notSaved')) ?? []).map((l) => l.key);
+/** these entries are put into what is stored in one writing, by the page that stands aside */
+const put = (entries) => aside.evaluate((o) => chrome.storage.local.set(o), entries);
+/** Connected, and the core is not asked anything any more. */
+async function connected() {
+  backend.fake.state.inFront = null;
+  if ((await side()).view !== 'connected') {
+    assert.equal((await backend.approve(await aWaitingCode())).status, 200);
+    await until('the connected view', async () => (await side()).view === 'connected', 30000);
+  }
+  let heard = -1;
+  await until('the core to be asked nothing more', async () => {
+    const before = heard;
+    heard = heardSoFar();
+    await sleep(400);
+    return before === heard && heardSoFar() === heard;
+  });
+}
+/** the card of the lines of the saves that were not saved, whole, as a page's document has it */
+const cardWhole = (page) => page.evaluate(() => document.getElementById('not-saved').outerHTML);
+/** the card of the lines as a person sees it */
+const card = () =>
+  options.evaluate(() => {
+    const rows = [...document.querySelectorAll('#not-saved-list li')].map((li) => ({ text: li.firstElementChild.textContent, link: li.firstElementChild.getAttribute('href'), button: li.querySelector('button')?.textContent ?? null }));
+    return { seen: document.getElementById('not-saved').checkVisibility(), head: document.getElementById('not-saved-line').textContent, rows };
+  });
+const row = (text, link) => ({ text, link, button: WORDS[lang].seen });
+const lines = (...rows) => ({ seen: true, head: says('head', rows.length), rows });
+const NO_LINES = { seen: false, head: '', rows: [] };
+const NOTHING_WAITS = { atTheTop: null, small: null };
+/** What a person sees of a page: which side of the card that connects is shown, every text that is shown (as the
+    browser lays it out: nothing that is hidden is in it), and what stands in the address field. */
+const seenOf = (page) => page.evaluate(() => ({ view: document.getElementById('connection').dataset.view, text: document.body.innerText, address: document.getElementById('server').value }));
+/** written into the document where the page says what waits and in the card of the lines, and nowhere else */
+const WHAT_WAITS_AND_THE_LINES = (w) => / in #((waiting|queued)-line|not-saved(-line|-next|-list|-name-\d+)?)$/.test(w) || / in (li|a|span|button)$/.test(w);
+/** the two readings with which the page begins all that it does when it is opened: the address, then all the rest */
+const AS_WHEN_OPENED = ['get server', 'get credential,device,deviceName,queue,notSaved'];
+/** the code of a side that connects when one waits to be allowed; null otherwise */
+const codeThatWaits = async () => {
+  const now = await side();
+  return waitsToBeAllowed(now) ? now.code : null;
+};
+
+/** A save that waits in the queue, made up: a link to a made-up page. */
+const aSaveThatWaits = (name, more = {}) => ({ key: `made-up-83-waits-${name}`, request: { kind: 'link', url: `https://example.com/waits/${name}`, title: `编造的排着队的一页 ${name}`, entry: 'toolbar' }, at: Date.now() - 60000, ...more });
+/** The same, held back: it is not to be sent before a time that no case reaches (as a save is that waits out the
+    core's two minutes), so the worker sends nothing while this browser is connected. Which of its two sentences the
+    page says follows `reached` alone. */
+const heldBack = (name, more = {}) => aSaveThatWaits(name, { busy: { times: 1, until: Date.now() + 10 * 60 * 1000 }, ...more });
+/** A line of a save that was not saved, made up. */
+const aLine = (name) => ({ key: `made-up-83-line-${name}`, title: `编造的没存进去的一页 ${name}`, url: `https://example.com/not-saved/${name}?step=2#part-3`, at: Date.now() - DAY });
+
+/* ---------------------------------------------------------------- 4 */
+
+test('connected, and the queue changes in what is stored, it alone: the page reads the connection and the queue, them alone, writes nothing and sends nothing; the small line that says what waits is, to the letter, that of an options page opened at that moment; nothing else is written into the document, an address typed and not saved is still in its field, and the core heard nothing (extension#83; the shorter way draws all that the long way drew from the queue)', T, async () => {
+  await connected();
+  const TYPED = 'https://example.com/typed-and-not-saved-83';
+  const address = options.locator('#server');
+  const was = await address.inputValue();
+  const [first, second] = [heldBack('first'), heldBack('second')];
+  const found = [];
+  let opened = false;
+  /* one change of the queue alone, made by `change`; then what the page says, here and on a page opened now */
+  const step = async (what, change, wantedKeys, wantedLine) => {
+    const from = await fromNow();
+    await change();
+    await until(`${what}: what is stored`, async () => JSON.stringify(await waitingKeys()) === JSON.stringify(wantedKeys), 10000);
+    await until(`${what}: the page`, async () => (await waitsAsSeen(options)).small === wantedLine, 10000).catch(() => {});
+    await sleep(SETTLED);
+    const happened = await since(from);
+    const [seen, here, inTheField] = [await waitsAsSeen(options), await waitsWhole(options), await address.inputValue()];
+    const now = await openedNow(waitsWhole, 'connected');
+    found.push({ what, seen, same: here === now, inTheField, ...happened });
+    assert.deepEqual(seen, { atTheTop: null, small: wantedLine }, `${what}: what the page says about the saves that wait`);
+    assert.equal(here, now, `${what}: to the letter what an options page opened now has`);
+    assert.deepEqual([happened.changed, happened.askedOfWhatIsStored, happened.theCoreHeard, happened.codesAsked], [['queue'], ['get credential,queue'], [], 0], `${what}: the queue alone changed in what is stored; the page read the connection and the queue, them alone, wrote nothing and sent nothing; the core heard nothing`);
+    assert.ok(happened.written.length > 0 && happened.written.every(ONLY_WHAT_WAITS), `${what}: written into the document: what the page says about the saves that wait, and nothing else: ${JSON.stringify(happened.written)}`);
+    assert.equal(inTheField, TYPED, `${what}: the typed address is still in the field`);
+  };
+  try {
+    assert.equal(was, backend.url, 'the field holds the stored address: the core of this file');
+    /* an address is typed over the one that is there and not saved; the keyboard is nowhere on the page */
+    await options.locator('#advanced > summary').click();
+    opened = true;
+    await address.fill('');
+    await address.pressSequentially(TYPED);
+    await address.evaluate((el) => el.blur());
+    assert.deepEqual([await address.inputValue(), await options.evaluate(() => document.activeElement === document.body)], [TYPED, true], 'typed, and the keyboard is not in the field');
+    await step('a save came to wait', () => put({ queue: [first] }), [first.key], says('queued', 1));
+    await step('a second came', () => put({ queue: [first, second] }), [first.key, second.key], says('queued', 2));
+    /* the first was sent and something answered that could not take it: what waits no longer waits for the network */
+    await step('one of them had reached something that could not take it', () => put({ queue: [{ ...first, reached: true }, second] }), [first.key, second.key], says('queuedBusy', 2));
+    await step('nothing waits any more', () => takeAway('queue'), [], null);
+    assert.deepEqual(await wouldNotify(), [], 'nothing is handed to a notification');
+  } finally {
+    console.log(`# found, connected and the queue alone changed, beside an options page opened at that moment, interface ${lang}: ${JSON.stringify(found)}`);
+    /* the field as it was, the card closed again, nothing waits */
+    await address.fill(was);
+    if (opened) await options.locator('#advanced > summary').click();
+    await takeAway('queue');
+  }
+});
+
+/* ---------------------------------------------------------------- 5 */
+
+test('"Refused…" is said, and the lines of the saves that were not saved and the queue change in one writing: both are drawn, each to the letter as an options page opened at that moment has it, the page still says "Refused…" beside the button to get another code, and the core was asked for no further code; then the two changes another options tab makes when the address is changed there, one after the other: the lines and what waits go with the first, the second is followed with all that the page does when it is opened, and the page is what an options page opened at that moment is (extension#83, for extension PR #82 comment 8102113707; the writings are made from another page of the extension: the worker never writes the lines and the queue in one writing)', T, async () => {
+  /* an address this browser was not given leave to reach: the page asks for the leave, and asks the core nothing */
+  const OTHER = 'http://localhost:8794';
+  const [save, line] = [aSaveThatWaits('came-with-a-line'), aLine('came-with-a-save-that-waits')];
+  const found = {};
+  try {
+    const code = await aRefusedCode();
+    const before = await side();
+    assert.deepEqual(before, ended(code, 'refused'), 'the page says that the code was refused');
+
+    /* one writing with both names */
+    let from = await fromNow();
+    await put({ queue: [save], notSaved: [line] });
+    await until('both to be stored', async () => (await waitingKeys()).length === 1 && (await keptKeys()).length === 1);
+    await until('the page to show both', async () => (await waitsAsSeen(options)).atTheTop === says('toConnect', 1) && (await card()).rows.length === 1, 10000).catch(() => {});
+    await sleep(WELL_PAST);
+    found.both = { before, after: await side(), waits: await waitsAsSeen(options), card: await card(), ...(await since(from)) };
+    const both = async (page) => [await waitsWhole(page), await cardWhole(page)];
+    const here = await both(options);
+    found.both.asOnAPageOpenedNow = JSON.stringify(here) === JSON.stringify(await openedNow(both, 'connect'));
+    Object.assign(found.both, { afterThePageOpenedNow: await side(), codesAskedWithThePageOpenedNow: codesAsked() - from.codes });
+    assert.deepEqual(
+      { after: found.both.after, codesAsked: found.both.codesAsked, waits: found.both.waits, card: found.both.card, asOnAPageOpenedNow: found.both.asOnAPageOpenedNow },
+      { after: before, codesAsked: 0, waits: { atTheTop: says('toConnect', 1), small: null }, card: lines(row(line.title, line.url)), asOnAPageOpenedNow: true },
+      '"Refused…" and the button to get another code are as they were; no further POST /v1/device-codes; the page says that one save waits and shows the line, both as an options page opened now has them',
+    );
+    assert.deepEqual([found.both.changed, found.both.askedOfWhatIsStored, found.both.theCoreHeard], [['notSaved,queue'], ['get credential,queue'], []], 'one change of what is stored, with both names; the page read the connection and the queue, them alone (the lines came with the change), wrote nothing and sent nothing; the core heard nothing');
+    assert.ok(found.both.written.length > 0 && found.both.written.every(WHAT_WAITS_AND_THE_LINES), `written into the document: what waits and the card of the lines, and nothing of the side that connects: ${JSON.stringify(found.both.written)}`);
+    assert.deepEqual([found.both.afterThePageOpenedNow, found.both.codesAskedWithThePageOpenedNow], [before, 1], 'the page opened now asked for the one code of its own; the page that was open is still as it was');
+
+    /* The address is changed in another options tab, which is not connected either. That tab takes away what
+       belongs to the old address in one writing (here: the rules, the queue and the lines are there to go), and
+       then writes the new address, by itself (src/options.ts, where "Change address" is followed). */
+    assert.ok(await stored('meta'), 'the rules that were fetched with a code are stored');
+    from = await fromNow();
+    await aside.evaluate(async (next) => {
+      await chrome.storage.local.remove(['credential', 'device', 'meta', 'queue', 'notSaved']);
+      await chrome.storage.local.set({ server: next });
+    }, OTHER);
+    await until('the page to ask for the leave to reach the other address', async () => (await side()).view === 'grant', 10000).catch(() => {});
+    await sleep(WELL_PAST);
+    const happened = await since(from);
+    const seen = await seenOf(options);
+    const now = await openedNow(seenOf, 'grant');
+    found.addressChangedInAnotherTab = { seen, same: JSON.stringify(seen) === JSON.stringify(now), waits: await waitsAsSeen(options), card: await card(), ...happened };
+    assert.deepEqual(happened.changed, ['meta,notSaved,queue', 'server'], 'two changes of what is stored, one after the other: what belongs to the old address, then the address');
+    assert.deepEqual(happened.askedOfWhatIsStored, ['get credential,queue', ...AS_WHEN_OPENED], 'the first is followed with what waits (the lines came with the change); the second with all that the page does when it is opened');
+    assert.deepEqual(seen, now, 'after the two, what a person sees of the page is what an options page opened now shows: the same side, the same texts, the same address in the field');
+    assert.deepEqual([seen.view, seen.address, seen.text.includes(OTHER), found.addressChangedInAnotherTab.waits, found.addressChangedInAnotherTab.card], ['grant', OTHER, true, NOTHING_WAITS, NO_LINES], 'it asks for the leave to reach the other address; nothing waits and no line is there');
+    assert.deepEqual([happened.codesAsked, happened.theCoreHeard], [0, []], 'no code was asked for on the way, and the core heard nothing');
+    assert.deepEqual(await wouldNotify(), [], 'nothing is handed to a notification');
+  } finally {
+    console.log(`# found, "Refused…" said and the lines and the queue changed in one writing; then the address changed in another tab, interface ${lang}: ${JSON.stringify(found)}`);
+    /* the address the build was given again, nothing waits, no lines */
+    await takeAway('server', 'queue', 'notSaved');
+    await until('the side that connects again', async () => (await side()).view === 'connect', 15000);
+  }
+});
+
+/* ---------------------------------------------------------------- 6 */
+
+test('the lines of the saves that were not saved change together with the connection, or together with the address: the page does all that it does when it is opened, as before (not connected any more: it asks for one code; "Refused…" said: it asks for another code); so does a change of the address alone, and the connection going away by itself (extension#83, for extension PR #82 comment 8102113707: held until now by the text of the script alone; the writing that has the lines and the address together is made up by this case)', T, async () => {
+  const found = {};
+  /* what is read of one step: the side that connects, what waits, the lines, and what happened since `from` */
+  const read = async (from) => {
+    const [now, happened] = [await side(), await since(from)];
+    return { side: now, aCodeWaits: waitsToBeAllowed(now), waits: await waitsAsSeen(options), card: await card(), ...happened };
+  };
+  /* the page began all that it does when it is opened, and did not read the queue by itself */
+  const asWhenOpened = (r) => ({ began: r.askedOfWhatIsStored.slice(0, 2), theQueueByItself: r.askedOfWhatIsStored.includes('get credential,queue'), firstChange: r.changed[0] });
+  try {
+    /* connected; a save waits and a line is there. Everything that belongs to the address is taken away in one
+       writing, as the options page does in another tab when the address is changed there */
+    await connected();
+    const gone = aLine('goes-with-the-connection');
+    await put({ queue: [heldBack('goes-with-the-connection')], notSaved: [gone] });
+    await until('the page to show both', async () => (await waitsAsSeen(options)).small === says('queued', 1) && (await card()).rows.length === 1, 10000);
+    await sleep(SETTLED);
+    let from = await fromNow();
+    await takeAway('credential', 'device', 'meta', 'queue', 'notSaved');
+    const code = await until('the page to ask for a code', codeThatWaits, 15000).catch(() => null);
+    await sleep(SETTLED);
+    found.withTheConnection = await read(from);
+    assert.deepEqual(
+      { view: found.withTheConnection.side.view, aCodeWaits: found.withTheConnection.aCodeWaits, codesAsked: found.withTheConnection.codesAsked, waits: found.withTheConnection.waits, card: found.withTheConnection.card, ...asWhenOpened(found.withTheConnection) },
+      { view: 'connect', aCodeWaits: true, codesAsked: 1, waits: NOTHING_WAITS, card: NO_LINES, began: AS_WHEN_OPENED, theQueueByItself: false, firstChange: 'credential,device,meta,notSaved,queue' },
+      'the lines went together with the connection: the page did all that it does when it is opened; it is not connected, asked for one code, and nothing waits and no line is there',
+    );
+
+    /* that code is refused. A line and the address are written in one writing (made up: the extension never writes
+       these two together; the address is the one the build was given, now written out) */
+    assert.equal((await backend.deny(code)).status, 204, 'the core took the refusal');
+    await saying('refused');
+    let refused = await side();
+    const came = aLine('came-with-the-address');
+    from = await fromNow();
+    await put({ notSaved: [came], server: backend.url });
+    await until('the page to ask for another code', async () => ((await codeThatWaits()) ?? refused.code) !== refused.code, 15000).catch(() => {});
+    await sleep(SETTLED);
+    found.withTheAddress = { refused: refused.code, ...(await read(from)) };
+    assert.deepEqual(
+      { aCodeWaits: found.withTheAddress.aCodeWaits, another: found.withTheAddress.side.code !== refused.code, codesAsked: found.withTheAddress.codesAsked, card: found.withTheAddress.card, ...asWhenOpened(found.withTheAddress) },
+      { aCodeWaits: true, another: true, codesAsked: 1, card: lines(row(came.title, came.url)), began: AS_WHEN_OPENED, theQueueByItself: false, firstChange: 'notSaved,server' },
+      'the lines changed together with the address: the page did all that it does when it is opened; it asked for another code, and the line is there',
+    );
+
+    /* refused again; the address changes by itself (the stored one is taken away: the build's own again) */
+    assert.equal((await backend.deny(found.withTheAddress.side.code)).status, 204, 'the core took the refusal');
+    await saying('refused');
+    refused = await side();
+    from = await fromNow();
+    await takeAway('server');
+    await until('the page to ask for another code', async () => ((await codeThatWaits()) ?? refused.code) !== refused.code, 15000).catch(() => {});
+    await sleep(SETTLED);
+    found.theAddressAlone = { refused: refused.code, ...(await read(from)) };
+    assert.deepEqual(
+      { aCodeWaits: found.theAddressAlone.aCodeWaits, another: found.theAddressAlone.side.code !== refused.code, codesAsked: found.theAddressAlone.codesAsked, ...asWhenOpened(found.theAddressAlone) },
+      { aCodeWaits: true, another: true, codesAsked: 1, began: AS_WHEN_OPENED, theQueueByItself: false, firstChange: 'server' },
+      'the address alone changed: the page did all that it does when it is opened, and asked for another code',
+    );
+
+    /* connected again; the connection is taken away by itself, as the worker does when the core no longer knows
+       this browser */
+    await connected();
+    from = await fromNow();
+    await takeAway('credential', 'device');
+    await until('the page to ask for a code', codeThatWaits, 15000).catch(() => {});
+    await sleep(SETTLED);
+    found.theConnectionAlone = await read(from);
+    assert.deepEqual(
+      { view: found.theConnectionAlone.side.view, aCodeWaits: found.theConnectionAlone.aCodeWaits, codesAsked: found.theConnectionAlone.codesAsked, ...asWhenOpened(found.theConnectionAlone) },
+      { view: 'connect', aCodeWaits: true, codesAsked: 1, began: AS_WHEN_OPENED, theQueueByItself: false, firstChange: 'credential,device' },
+      'the connection went: the page did all that it does when it is opened, and asked for one code',
+    );
+    assert.deepEqual(await wouldNotify(), [], 'nothing is handed to a notification');
+  } finally {
+    console.log(`# found, the lines changed together with the connection or with the address; the address alone; the connection alone, interface ${lang}: ${JSON.stringify(found)}`);
+    await takeAway('server', 'queue', 'notSaved');
   }
 });
