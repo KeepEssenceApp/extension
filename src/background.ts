@@ -207,7 +207,12 @@ let chain: Promise<unknown> = Promise.resolve();
     write holds everything the read changed (the part taken out of an address, an entry that is not a save left
     out, the keys). A write that fails ends the change there: `change` is not called, nothing is sent, and the
     next read gives the save another key, which is the first it goes out under. What `change` hands back is
-    written after it, as before, when it is another list than the one that is stored by then. */
+    written after it, as before, when it is another list than the one that is stored by then.
+    extension#98: a save whose key is a text no request can be made with (lib/key.ts, `carried`: a line feed, a
+    carriage return or NUL in it, or a character above U+00FF) is given a new key at the same place and in the
+    same way, so it is written before it is sent too. No request ever went out under the key it had: `fetch`
+    ended before anything was sent, which was taken for no answer, and the save stayed at the head of the queue
+    with every save behind it. Nothing in this function changed for it. */
 function withQueue<T>(change: (queue: PendingSave[]) => Promise<{ queue: PendingSave[]; value: T }>): Promise<T> {
   const next = chain.then(async () => {
     const { queue = [] } = await read('queue');
