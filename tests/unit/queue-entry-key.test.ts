@@ -10,12 +10,20 @@
    them (`keptAt`, then `keyed`); and the places in the code that hold it together.
    In a browser, with the worker, what is stored, and the order of writing and sending:
    tests/e2e/queue-entry-bad-image-or-title.test.mjs, cases 9 to 14.
+
+   extension#98. A save in the stored queue whose key is a text no request can be made with (lib/key.ts, `carried`)
+   is given a new one in the same way, at the same read; a line under such a key is left as it is. Here: where
+   the line is, text by text and code unit by code unit, as this runtime draws it; what `keyed` does with a save
+   and with a line under such a key; what it does when the runtime cannot be asked. In a browser, with a `fetch`
+   that is sent: the same file, cases 15 to 18.
    Made-up entries on example.com only. */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { bareQueue } from '../../src/lib/address.ts';
 import { isKey, keyed } from '../../src/lib/key.ts';
+import { carried } from '../../src/lib/key.ts';
+import { readdirSync } from 'node:fs';
 import { keptAt, lineOf, NOT_SAVED_MS, withLine, withoutLine } from '../../src/lib/notsaved.ts';
 import { flush, replay, selectionLeft, type Answer } from '../../src/lib/queue.ts';
 import type { NotSaved, PendingSave, SaveRequest, SaveResult } from '../../src/lib/types.ts';
@@ -82,6 +90,9 @@ const TEXTS: [what: string, key: string][] = [
   ['with a line break in it', 'made-up\nkey'],
   ['not in Latin letters', '编造的'],
 ];
+/** extension#98. Of those, the two no request can be made with as the key of a save, and the nine one is made with. */
+const NOT_CARRIED = TEXTS.filter(([what]) => what === 'with a line break in it' || what === 'not in Latin letters');
+const CARRIED = TEXTS.filter((one) => !NOT_CARRIED.includes(one));
 
 /* ---------------------------------------------------------------- what a key is, and the one function that gives one */
 
@@ -108,13 +119,14 @@ test('a save that has no key (none at all, an empty text, undefined, null, a num
   }
 });
 
-test('a save whose key is a text that is not empty is the record it was, whatever the text is (one the contract does not take, one a header cannot carry): the same list comes back and no key is made', () => {
-  for (const [what, text] of TEXTS) {
+test('a save whose key is a text a request can be made with is the record it was, whatever else the text is (one the contract does not take): the same list comes back and no key is made (extension#98: until then this was so for every text that is not empty, also for the two a header cannot carry; what they get now is in the case behind this one)', () => {
+  assert.deepEqual([CARRIED.length, NOT_CARRIED.length], [9, 2], 'nine of the eleven texts, and the two');
+  for (const [what, text] of CARRIED) {
     const queue = [save(1), save(2, { key: text }), save(3)];
     assert.equal(keyed(queue, never), queue, `${what}: the same list`);
     assert.equal(queue[1]!.key, text, what);
   }
-  const all = TEXTS.map(([, text], i) => save(10 + i, { key: text }));
+  const all = CARRIED.map(([, text], i) => save(10 + i, { key: text }));
   assert.equal(keyed(all, never), all, 'all of them in one queue');
   const none: PendingSave[] = [];
   assert.equal(keyed(none, never), none, 'nothing waits: the same list');
@@ -123,6 +135,36 @@ test('a save whose key is a text that is not empty is the record it was, whateve
   const got = keyed(mixed, maker().next);
   assert.ok(all.every((entry, i) => got[i] === entry), 'the records they were');
   assert.equal(got[all.length]!.key, key(50));
+});
+
+test('a save whose key is a text no request can be made with (a line break in it; letters that are not Latin) gets a new key, as a save without a key does: everything else of it is what it was, the saves around it are the records they were, the list that was stored is not changed; two saves under the same such text get a key each; a key is made only for a save that needs one, in the order of the queue; what was written is read as it is, so the save has the key it got however often it is read (extension#98)', () => {
+  const [a, b] = [save(1), save(2, { reached: true })];
+  for (const [what, text] of NOT_CARRIED) {
+    assert.equal(isKey(text), true, `${what}: a key, as a text that is not empty is`);
+    const entry = save(3, { key: text, reached: true, busy: { times: 2, until: NOW } });
+    const stored = [a, entry, b];
+    const before = JSON.stringify(stored);
+    const keys = maker();
+    const got = keyed(stored, keys.next);
+    assert.notEqual(got, stored, `${what}: another list than the stored one, so the caller writes it`);
+    assert.deepEqual(keys.made, [key(50)], `${what}: one key is made`);
+    assert.deepEqual(got, [a, { ...entry, key: key(50) }, b], `${what}: the key it got, and everything else of it as it was`);
+    assert.ok(got[0] === a && got[2] === b, `${what}: the saves around it are the records they were`);
+    assert.equal(JSON.stringify(stored), before, `${what}: the list handed in is as it was`);
+    assert.deepEqual(keyed([entry], maker(60).next), [{ ...entry, key: key(60) }], `${what}: as the only entry`);
+    /* read again, also from what is stored: the same list, no key made */
+    assert.equal(keyed(got, never), got, `${what}: read again`);
+    const kept = JSON.parse(JSON.stringify(got)) as PendingSave[];
+    assert.equal(keyed(kept, never), kept, `${what}: read from what is stored`);
+  }
+  /* two under the same text, next to saves in order, to one without a key and to one a request is made with */
+  const [text] = NOT_CARRIED.map(([, t]) => t);
+  const stored = asStored([save(4, { key: text }), save(5), { request, at: NOW }, save(6, { key: text }), save(7, { key: 'k'.repeat(200) }), save(8, { key: NOT_CARRIED[1]![1] })]);
+  const keys = maker();
+  const got = keyed(stored, keys.next);
+  assert.deepEqual(got.map((e) => e.key), [key(50), key(5), key(51), key(52), 'k'.repeat(200), key(53)]);
+  assert.deepEqual(keys.made, [key(50), key(51), key(52), key(53)], 'four keys for the four that need one');
+  assert.ok(got[1] === stored[1] && got[4] === stored[4], 'the two that have a key a request is made with are the records they were');
 });
 
 test('each save gets a key of its own: two that have no key get two keys, and so do two whose key is an empty text; a key is made only for a save that needs one, in the order of the queue; as the worker makes them they are UUIDs, no two the same, within what the contract takes and a header can carry', () => {
@@ -292,7 +334,184 @@ test('lines that were kept under no key, an empty key or a key that is not a tex
   assert.deepEqual(both.made, [key(50)], 'no key is made for a line that is not kept');
 });
 
+/* ---------------------------------------------------------------- extension#98: a key no request can be made with */
+
+/** Where the line is: [what it is, the text, whether a request can be made with it as the key of a save].
+    Each of these was read in a real Chromium (159.0.8154.6), with `new Headers`, with `new Request` and with a
+    `fetch` that was sent to the fake core, and in Node (24.14.1) with the first two: all said the same of every
+    text. The five with a control character in it that is no tab, line feed, carriage return or NUL are here for
+    what a runtime does with them, which is to make the head; what becomes of such a request on its way is not
+    said here. */
+const LINE: [what: string, text: string, made: boolean][] = [
+  ['in order', 'made-up-98-in-order', true],
+  ['one letter', 'a', true],
+  ['200 letters', 'k'.repeat(200), true],
+  ['a tab in it', 'made-up\t98-tab', true],
+  ['a blank in it', 'made-up 98-blank', true],
+  ['one blank', ' ', true],
+  ['three blanks', '   ', true],
+  ['a blank before it and after it', ' made-up-98-blanks ', true],
+  ['a tab before it and after it', '\tmade-up-98-tabs\t', true],
+  ['a line feed before it', '\nmade-up-98-lf-before', true],
+  ['a line feed after it', 'made-up-98-lf-after\n', true],
+  ['a carriage return and a line feed before it and after it', '\r\nmade-up-98-crlf-around\r\n', true],
+  ['a line feed in it', 'made-up\n98-lf', false],
+  ['a carriage return in it', 'made-up\r98-cr', false],
+  ['a carriage return and a line feed in it', 'made-up\r\n98-crlf', false],
+  ['NUL in it', 'made-up\u000098-nul', false],
+  ['NUL before it', '\u0000made-up-98-nul-before', false],
+  ['NUL after it', 'made-up-98-nul-after\u0000', false],
+  ['U+0001 in it', 'made-up\u000198-soh', true],
+  ['U+000B in it (a vertical tab)', 'made-up\u000b98-vt', true],
+  ['U+000C in it (a form feed)', 'made-up\u000c98-ff', true],
+  ['U+001F in it', 'made-up\u001f98-us', true],
+  ['U+007F in it (delete)', 'made-up\u007f98-del', true],
+  ['U+0080 in it', 'made-up\u008098-c1', true],
+  ['U+00A0 in it (a no-break space)', 'made-up\u00a098-nbsp', true],
+  ['U+00A0 before it and after it', '\u00a0made-up-98-nbsp-around\u00a0', true],
+  ['U+00E9 in it', 'made-up-\u00e9-98', true],
+  ['U+00FF in it', 'made-up-\u00ff-98', true],
+  ['U+0100 in it', 'made-up-\u0100-98', false],
+  ['U+2028 in it (a line separator)', 'made-up\u202898-ls', false],
+  ['Chinese', '\u7f16\u9020\u7684-98', false],
+  ['an emoji (a pair of surrogates)', 'made-up-\ud83d\ude42-98', false],
+  ['half a pair (a lone surrogate)', 'made-up-\ud83d-98', false],
+];
+/** whether a step is done without anything being thrown */
+const makes = (step: () => unknown): boolean => {
+  try {
+    step();
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** The line as the Fetch standard draws it (https://fetch.spec.whatwg.org/#header-value), written out: the tabs,
+    blanks, line feeds and carriage returns at both ends are taken off; what is left holds no NUL, no line feed and
+    no carriage return; and every code unit is at most U+00FF, one byte. It is written out here only, to hold the
+    runtime's answer against: lib/key.ts does not have it. */
+const byTheStandard = (text: string): boolean => {
+  const inner = text.replace(/^[\t\n\r ]+/, '').replace(/[\t\n\r ]+$/, '');
+  return !/[\u0000\n\r]/.test(inner) && Array.from({ length: text.length }, (_, i) => text.charCodeAt(i)).every((unit) => unit <= 0xff);
+};
+/** a code unit as it is written: U+000A */
+const named = (unit: number) => `U+${unit.toString(16).toUpperCase().padStart(4, '0')}`;
+
+test('where the line is: a request can be made with a text as the key of a save when, with the tabs, blanks, line feeds and carriage returns at its ends taken off, it holds no NUL, no line feed and no carriage return, and no character above U+00FF. `carried` says of each text what this runtime does with it as a head and as a request, and that is what the standard says; and so it does of every code unit there is, in the middle of a key, in front of it and behind it (extension#98)', () => {
+  assert.equal(LINE.length, 33);
+  for (const [what, text, made] of LINE) {
+    assert.equal(carried(text), made, what);
+    assert.equal(makes(() => new Headers([['Idempotency-Key', text]])), made, `${what}: a head`);
+    assert.equal(makes(() => new Headers({ 'Idempotency-Key': text })), made, `${what}: a head, from a record`);
+    assert.equal(makes(() => new Request('https://example.com/made-up-98', { method: 'POST', headers: { 'Idempotency-Key': text } })), made, `${what}: a request`);
+    assert.equal(byTheStandard(text), made, `${what}: by the standard`);
+  }
+  /* every code unit, in the middle of a key, in front of it, behind it: the runtime and the standard say the same */
+  const not: Record<'inside' | 'before' | 'after', string[]> = { inside: [], before: [], after: [] };
+  let above = 0;
+  for (let unit = 0; unit <= 0xffff; unit++) {
+    const c = String.fromCharCode(unit);
+    for (const [where, text] of [['inside', `made-up${c}98`], ['before', `${c}made-up-98`], ['after', `made-up-98${c}`]] as const) {
+      const made = carried(text);
+      if (made !== byTheStandard(text)) assert.fail(`${named(unit)} ${where}: ${made ? 'a request is made with it' : 'no request is made with it'}, and the standard says the other`);
+      if (!made && unit <= 0xff) not[where].push(named(unit));
+      if (made && unit > 0xff) above += 1;
+    }
+  }
+  assert.deepEqual(not, { inside: ['U+0000', 'U+000A', 'U+000D'], before: ['U+0000'], after: ['U+0000'] }, 'up to U+00FF: no request is made with NUL anywhere, nor with a line feed or a carriage return in the middle');
+  assert.equal(above, 0, 'above U+00FF: with none, wherever it stands');
+  /* the keys the worker makes are on the side a request is made with, and so is the key of a selection`s own save */
+  for (let i = 0; i < 100; i++) {
+    const made = crypto.randomUUID();
+    assert.ok(carried(made) && carried(`${made}:selection`), made);
+  }
+});
+
+test('a line under a key no request can be made with is the record it was: read as the worker reads the lines (`keptAt`, then `keyed`), the stored list itself comes back and no key is made, so nothing is written; "Got it" on such a line takes that line away and no other. A save under the same text gets a new key: `keyed` tells the two apart by the `request` a save has and a line has not (extension#98)', () => {
+  const texts = LINE.filter(([, , made]) => !made).map(([, text]) => text);
+  assert.equal(texts.length, 11);
+  const lines: NotSaved[] = texts.map((text, i) => ({ key: text, title: `A made-up page ${i}`, url: `https://example.com/made-up-98-line-${i}`, at: NOW - i * 1000 }));
+  const before = JSON.stringify(lines);
+  assert.ok(lines.every((line) => !('request' in line)), 'a line has no request');
+  assert.equal(keyed(lines, never), lines, 'the same list, and no key is made');
+  assert.equal(keyed(keptAt(lines, NOW), never), lines, 'as the worker reads them: the stored list itself, so it writes nothing');
+  assert.equal(JSON.stringify(lines), before);
+  assert.deepEqual(withoutLine(lines, texts[3]!), lines.filter((_, i) => i !== 3), '"Got it" on the fourth: that line and no other');
+  assert.deepEqual(lines.reduce<NotSaved[]>((left, line) => withoutLine(left, line.key), lines), [], 'on every one: no line is left');
+  /* next to a line without a key: that one gets its key (extension#93), and these are the records they were */
+  const mixed = asKept([lines[0], { title: 'A made-up page without a key', at: NOW - 100 }, lines[1]]);
+  const keys = maker();
+  const got = keyed(keptAt(mixed, NOW), keys.next);
+  assert.deepEqual(keys.made, [key(50)], 'one key, for the line that had none');
+  assert.ok(got[0] === lines[0] && got[2] === lines[1], 'the two lines under such a key are the records they were');
+  assert.equal(got[1]!.key, key(50));
+  /* the same texts as the keys of saves: each save gets a new key */
+  const saves = texts.map((text, i) => save(20 + i, { key: text }));
+  assert.deepEqual(keyed(saves, maker().next).map((e) => e.key), texts.map((_, i) => key(50 + i)), 'a key each, in the order of the queue');
+  /* by the `request` and by nothing else: the same record without one is left as it is, and with one it gets a key */
+  const record = { key: 'made-up\nkey', title: 'A made-up page', at: NOW };
+  assert.equal(keyed([record], never)[0], record, 'no request: it is not sent, and is the record it was');
+  assert.deepEqual(keyed([{ ...record, request }], maker().next), [{ ...record, request, key: key(50) }], 'a request: it is sent, so it gets a key a request can be made with');
+});
+
+test('as the worker reads the queue (`bareQueue`, then `keyed`), with keys no request can be made with: a record under such a key that has no request is no save and is left out by `bareQueue`, so every record of the queue `keyed` is handed has a request; a page under such a key, with selected text and with a `user:password@` part in its address, gets a new key and is without the part, in the one list that is written; a save in order is the record it was; read again, nothing more changes; answered "already saved", the page sends its selection under the key it got and ":selection", which a request can be made with (extension#98)', () => {
+  const noRequest = { key: 'made-up\nkey', at: NOW };
+  const page = { key: '编造的', request: { kind: 'link', url: CAME, title: 'A made-up page', text: WORDS, entry: 'toolbar' }, at: 1000 };
+  const inOrder = save(2);
+  const stored = asStored([noRequest, page, 5, inOrder]);
+  const before = JSON.stringify(stored);
+  const bared = bareQueue(stored);
+  assert.ok(bared.every((entry) => 'request' in entry), 'what `bareQueue` hands on has a request, every record of it');
+  assert.deepEqual(bared.map((entry) => entry.key), ['编造的', key(2)], '`bareQueue` gives no key and takes none away');
+  const keys = maker();
+  const waiting = keyed(bared, keys.next);
+  assert.deepEqual(waiting, [{ ...page, key: key(50), request: { ...page.request, url: WITHOUT } }, inOrder], 'the record without a request is left out, the page has a new key and no part, the save in order is as it was');
+  assert.equal(waiting[1], inOrder, 'the save in order is the record it was');
+  assert.deepEqual(keys.made, [key(50)], 'one key');
+  assert.notEqual(waiting, stored, 'another list than the stored one: written, once, with all of it');
+  assert.equal(JSON.stringify(stored), before, 'the list that was stored is as it was');
+  /* the next read: neither function has anything to do, so nothing is written */
+  assert.equal(bareQueue(waiting), waiting);
+  assert.equal(keyed(bareQueue(waiting), never), waiting);
+  /* its selection's own save */
+  const own = selectionLeft(waiting[0]!, THERE);
+  assert.equal(own!.key, `${key(50)}:selection`);
+  assert.equal(carried(own!.key), true);
+  assert.equal(carried(`${page.key}:selection`), false, 'from the entry as it was stored no request could be made with that one either');
+});
+
+test('when this runtime cannot be asked (it has no `Headers`; or one that throws whatever it is handed, an error or what is no error), nothing is thrown, no key is taken away from a save and none is made: every text is said to be one a request can be made with, and the queue that is read is the list it was. When the runtime answers again, the save under a key no request can be made with gets its new key (extension#98)', () => {
+  const real = Object.getOwnPropertyDescriptor(globalThis, 'Headers')!;
+  const queue = [save(1), save(2, { key: 'made-up\nkey' }), save(3, { key: '编造的' })];
+  const stands: [what: string, value: unknown][] = [
+    ['no `Headers`', undefined],
+    ['a `Headers` that throws an error whatever it is handed', class { constructor() { throw new TypeError('made up: no head is made here'); } }],
+    ['a `Headers` that throws what is no error', function Headers() { throw 'made up'; }],
+  ];
+  try {
+    for (const [what, value] of stands) {
+      Object.defineProperty(globalThis, 'Headers', { value, configurable: true, writable: true, enumerable: false });
+      assert.equal(carried('made-up-98-in-order'), true, `${what}: a key in order`);
+      assert.equal(carried('made-up\nkey'), true, `${what}: nothing is said against a key when nothing can be said for one`);
+      assert.equal(keyed(queue, never), queue, `${what}: the list it was, and no key is made`);
+    }
+  } finally {
+    Object.defineProperty(globalThis, 'Headers', real);
+  }
+  assert.equal(carried('made-up-98-in-order'), true);
+  assert.equal(carried('made-up\nkey'), false);
+  const keys = maker();
+  assert.deepEqual(keyed(queue, keys.next).map((entry) => entry.key), [key(1), key(50), key(51)], 'asked again: the two get their keys');
+});
+
 /* ---------------------------------------------------------------- the places in the code that hold it together */
+
+/** every source file of the extension that is written by hand: its path under src/ */
+const sourceFiles = (): string[] =>
+  (readdirSync(new URL('../../src/', import.meta.url), { recursive: true }) as string[])
+    .map((path) => path.split('\\').join('/'))
+    .filter((path) => path.endsWith('.ts') && !path.startsWith('generated/'))
+    .sort();
 
 test('the worker gives the keys in the one place that reads the queue, to the queue as it is to wait; writes it at once when a key was given, before what is to be done with the queue is done, so before any save is sent; and hands on that queue and no other. It gives the lines their keys in the one place that reads the lines for a change, and writes them with that change. "Got it" is listened to for a key that is a text, and the page sends the key of the line as it is stored. The function that gives the keys makes none itself', () => {
   const background = read('background.ts');
@@ -332,7 +551,33 @@ test('the worker gives the keys in the one place that reads the queue, to the qu
   assert.ok(read('lib/notsaved.ts').includes('  const { key, request } = ended.entry;\n'));
   /* lib/key.ts: the keys are handed in; nothing there makes one, reads a clock or touches what is stored */
   const code = read('lib/key.ts').replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.equal(code.replace(/\n{2,}/g, '\n').trim(), "export const isKey = (key: unknown): key is string => typeof key === 'string' && key !== '';\nexport function keyed<T extends { key: string }>(all: T[], newKey: () => string): T[] {\n  const out = all.map((one) => (isKey(one.key) ? one : { ...one, key: newKey() }));\n  return out.every((one, i) => one === all[i]) ? all : out;\n}", 'all there is in it');
+  assert.equal(
+    code.replace(/\n{2,}/g, '\n').trim(),
+    [
+      "export const isKey = (key: unknown): key is string => typeof key === 'string' && key !== '';",
+      "const HEAD = 'Idempotency-Key';",
+      "const IN_ORDER = 'a-key-in-order';",
+      'const makesHead = (value: string): boolean => {',
+      '  try {',
+      '    new Headers([[HEAD, value]]);',
+      '    return true;',
+      '  } catch {',
+      '    return false;',
+      '  }',
+      '};',
+      'export const carried = (key: string): boolean => makesHead(key) || !makesHead(IN_ORDER);',
+      'export function keyed<T extends { key: string }>(all: T[], newKey: () => string): T[] {',
+      "  const has = (one: T): boolean => isKey(one.key) && (!('request' in one) || carried(one.key));",
+      '  const out = all.map((one) => (has(one) ? one : { ...one, key: newKey() }));',
+      '  return out.every((one, i) => one === all[i]) ? all : out;',
+      '}',
+    ].join('\n'),
+    'all there is in it',
+  );
+  /* extension#98: the head the runtime is asked about is the head the key goes out as, and it goes out in one place */
+  assert.ok(read('lib/api.ts').includes("  call(c, 'POST', '/v1/items', isSaveResult, { bearer: c.credential, json: request, headers: { 'Idempotency-Key': idempotencyKey } });\n"));
+  assert.equal(code.split("'Idempotency-Key'").length - 1, 1, 'named once there');
+  assert.equal(sourceFiles().reduce((n, path) => n + read(path).split("'Idempotency-Key'").length - 1, 0), 2, 'and in the whole source in those two places: where it is sent and where it is asked about');
   assert.ok(!/crypto|randomUUID|Math\.random|Date\.now|new Date|chrome\./.test(code), 'no key is made there, and there is no clock and no storage');
   /* nothing else in the source gives a key or says what one is */
   for (const path of ['lib/address.ts', 'lib/queue.ts', 'lib/notsaved.ts', 'lib/store.ts', 'page.ts']) assert.ok(!/keyed\(|isKey\(|lib\/key|\.\/key\.ts/.test(read(path)), path);
