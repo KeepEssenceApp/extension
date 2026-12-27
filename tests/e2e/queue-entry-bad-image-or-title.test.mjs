@@ -636,3 +636,160 @@ test('a picture that is in order, queued, is sent as before: the upload is asked
   assert.deepEqual(requests, ['POST /v1/assets', 'PUT /upload/ID', 'POST /v1/assets/ID/complete', 'POST /v1/items', 'POST /v1/items'], 'the upload is asked for, the bytes are uploaded, the upload is completed, the picture is saved; then the save behind it');
   assert.deepEqual(held, { saved: true, kind: 'image', stored: true, sameBytes: true }, 'the core holds the picture, and its bytes are the bytes it was made of');
 });
+
+/* ================================================================ extension#93: a save that has no key, or whose key is not a text
+
+   An entry that has a request is a save whatever its key is (extension#85), and the extension never writes one
+   without a key or with a key that is not a text. When one is in what is stored all the same, v1.4.8 sends it with
+   its key as it is: a save without a key goes out under the head `Idempotency-Key: undefined`. The core takes the
+   first of them for a save under the key "undefined"; every one after it is answered as that same save again, so
+   the core keeps nothing of it, and here there is no line and no sentence and the queue is empty: it is gone
+   quietly. And when the core refuses such a save, its line cannot be taken away with "Got it" (only a key that is
+   a text is listened to), and two of them leave one line between them (a line is told from another by its key).
+
+   The two cases are the failing controls (they are red on v1.4.8):
+
+     9  connected; saves without a key and saves whose key is not a text, each of a page of its own, and a save in
+        order behind them. The queue is sent: each gets a key of its own, a UUID, written into what is stored
+        before any of them is sent; each reaches the core once under that key and the core keeps each page.
+    10  connected; two saves without a key and one whose key is a number, which the core refuses. Each is said to
+        be not saved and has a line of its own; "Got it" takes away the line it is pressed on, and only that one. */
+
+/** stands where an entry has no key at all */
+const ABSENT = Symbol('no key');
+/** Every kind of key that is not a text: [what it is, what stands as `key`]. Two have none, so that each of two
+    alike gets its own. */
+const NOT_KEYS = [
+  ['no key', ABSENT],
+  ['no key either', ABSENT],
+  ['null', null],
+  ['a number', 5],
+  ['true', true],
+  ['a record', {}],
+  ['a list', []],
+];
+/** an entry that has a request and `key` as the case gives it (made up) */
+const keyed = (key, request) => ({ ...(key === ABSENT ? {} : { key }), request, at: Date.now() - 2 * HOUR });
+/** a key as the extension makes one */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Keys as they are told apart here. A key that is a UUID is "a UUID, number n", by the order it is first met in:
+    the same UUID is the same words wherever it is met, and two UUIDs are never the same words. Any other key is
+    what it is. */
+const namer = () => {
+  const met = [];
+  return (key) => (typeof key === 'string' && UUID.test(key) ? `a UUID, number ${met.includes(key) ? met.indexOf(key) + 1 : met.push(key)}` : key);
+};
+/** What this worker does about the queue, in the order it does it, from here on: each write of the queue to what
+    is stored, noted when the write is done, with the keys of what was written; and each save it sends, noted when
+    it is handed to the network, with the key in its head. Gone with the worker. */
+const ORDER = () => {
+  if (globalThis.keOrder) return;
+  globalThis.keOrder = [];
+  const set = chrome.storage.local.set.bind(chrome.storage.local);
+  chrome.storage.local.set = async (items, ...rest) => {
+    const done = await set(items, ...rest);
+    if (items && typeof items === 'object' && Array.isArray(items.queue)) globalThis.keOrder.push(['written', items.queue.map((e) => (e && typeof e === 'object' ? (e.key ?? null) : null))]);
+    return done;
+  };
+  const send = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = (input, init) => {
+    const path = new URL(typeof input === 'string' ? input : input.url).pathname;
+    if (init?.method === 'POST' && path === '/v1/items') globalThis.keOrder.push(['sent', new Headers(init.headers ?? {}).get('Idempotency-Key')]);
+    return send(input, init);
+  };
+};
+
+/* ---------------------------------------------------------------- 9 */
+
+test('connected, and what is stored holds saves that have no key and saves whose key is not a text (null, a number, true, a record, a list), each of a page of its own, with a save in order behind them. The queue is sent: each of them gets a key of its own, a UUID, and the queue is written with those keys before any save is sent; each reaches the core once under the key it got and the core keeps each page; the save in order goes under the key it had; the queue is empty; nothing is said, no line is kept, nothing is thrown (extension#93)', T, async () => {
+  await fromTheStart();
+  const bad = NOT_KEYS.map(([, key], i) => keyed(key, { kind: 'link', url: `https://example.com/made-up-93-key-${i}`, title: `编造的一页 93-${i}`, entry: 'toolbar' }));
+  const good = aSave(9);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    await inWorker(ORDER);
+    await inWorker(() => void (globalThis.keOrder.length = 0));
+    const after = await sentAndLeft([...bad, good], good, from, 0);
+    const name = namer();
+    const order = (await inWorker(() => globalThis.keOrder)).map(([what, keys]) => [what, Array.isArray(keys) ? keys.map(name) : name(keys)]);
+    read = {
+      ...after,
+      order,
+      atCore: saves(from).map(([key, body]) => [name(key), body?.url ?? null]),
+      keptByCore: [...bad, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+    };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, saves without a key and saves whose key is not a text, sent, interface ${lang}: ${JSON.stringify(read)}`);
+  const keys = bad.map((_, i) => `a UUID, number ${i + 1}`);
+  assert.deepEqual(
+    read,
+    {
+      goodAtCore: 1,
+      stored: [],
+      thrown: [],
+      lines: [],
+      notified: 0,
+      mark: '',
+      order: [['written', [...keys, good.key]], ...keys.map((key) => ['sent', key]), ['sent', good.key], ['written', []]],
+      atCore: [...bad.map((e, i) => [keys[i], e.request.url]), [good.key, good.request.url]],
+      keptByCore: [...bad, good].map(() => 1),
+    },
+    'each save without a key that is a text gets a UUID of its own; the queue is written with those keys before the first save is sent; each reaches the core once under its key and the core keeps each page; the queue is empty; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 10 */
+
+test('connected, and what is stored holds two saves that have no key and one whose key is a number, each a link without an address, which the core refuses, with a save in order behind them. The queue is sent: each of the three is said to be not saved, once, and has a line of its own under the key it got; the options page shows the three lines; "Got it" is pressed on the second: that line is gone, from the page and from what is stored, and the other two are there, with the mark; it is pressed on the two that are left: no line is left and the mark is gone; nothing is thrown (extension#93)', T, async () => {
+  await fromTheStart();
+  const bad = [ABSENT, ABSENT, 5].map((key, i) => keyed(key, { kind: 'link', title: `编造的没有地址的一页 93-${i}`, entry: 'toolbar' }));
+  const titles = bad.map((e) => e.request.title);
+  const good = aSave(10);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    const after = await sentAndLeft([...bad, good], good, from, bad.length);
+    const name = namer();
+    const lines = async () => (await kept()).map((line) => [name(line.key ?? null), line.title ?? null]);
+    const afterSending = { ...after, lines: await lines(), sentences: await wouldNotify() };
+    options = await context.newPage();
+    await options.goto(OPTIONS());
+    await options.waitForLoadState();
+    const rows = () => options.locator('#not-saved-list li');
+    const shown = () => rows().evaluateAll((all) => all.map((row) => row.firstElementChild.textContent));
+    /** "Got it" on the line at this place, when there is one */
+    const gotIt = async (place) => {
+      if ((await rows().count()) > place) await rows().nth(place).locator('button').click({ timeout: 3000 }).catch(() => {});
+    };
+    const linesToBe = (n) => until(`${n} lines on the page and in what is stored`, async () => (await rows().count()) === n && (await kept()).length === n, 5000).catch(() => {});
+    await linesToBe(3);
+    const onThePage = await shown();
+    await gotIt(1);
+    await linesToBe(2);
+    const afterTheSecond = { shown: await shown(), lines: await lines(), mark: await mark() };
+    await gotIt(0);
+    await linesToBe(1);
+    await gotIt(0);
+    await linesToBe(0);
+    await until('no mark', async () => (await mark()) === '', 5000).catch(() => {});
+    read = { afterSending, onThePage, afterTheSecond, afterAll: { shown: await shown(), lines: await lines(), mark: await mark(), thrown: await thrown() } };
+  } finally {
+    await closeOptions();
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, two saves without a key and one whose key is a number, refused by the core, interface ${lang}: ${JSON.stringify(read)}`);
+  const own = titles.map((title, i) => [`a UUID, number ${i + 1}`, title]);
+  assert.deepEqual(
+    read,
+    {
+      afterSending: { goodAtCore: 1, stored: [], thrown: [], lines: own, notified: 3, mark: '!', sentences: bad.map(() => notSavedSays(MALFORMED())) },
+      onThePage: titles,
+      afterTheSecond: { shown: [titles[0], titles[2]], lines: [own[0], own[2]], mark: '!' },
+      afterAll: { shown: [], lines: [], mark: '', thrown: [] },
+    },
+    'each refused save has a line of its own under the key it got and is said once; "Got it" takes away the line it is pressed on and no other; with the last line the mark goes; nothing is thrown',
+  );
+});
