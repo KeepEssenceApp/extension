@@ -75,7 +75,8 @@ jobs:
     # Worked out from the log of that run on main: the cases of the longest of five parts take about
     # 3 min 20 s, and what comes before the cases (checkout, npm ci, Chromium) about 25 s. Ten minutes
     # is more than twice that, and a part that hangs is stopped after ten minutes, not twenty.
-    timeout-minutes: 10
+    # CONTROL D of extension#88 (red on purpose; the next commit puts this back): one minute, so that the parts run out of time.
+    timeout-minutes: 1
     strategy:
       # A part that fails does not stop the others: a run shows every case that is red, as the one job did.
       fail-fast: false
@@ -103,8 +104,6 @@ jobs:
           set -o pipefail
           mapfile -t files < e2e-files.txt
           test "${#files[@]}" -gt 0
-          # CONTROL C of extension#88 (red on purpose; the next commit puts this back): one notification case is left out.
-          files=("--test-skip-pattern=/own page is not saved/" "${files[@]}")
           node build.mjs
           node build.mjs --test
           node --test --test-concurrency=1 "${files[@]}" 2>&1 | tee e2e.log
