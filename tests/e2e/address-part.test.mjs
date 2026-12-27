@@ -296,9 +296,15 @@ before(async () => {
   site = await startSite();
   profile = mkdtempSync(join(tmpdir(), 'ke-ext81-'));
   ({ context, id } = await launch(join(root, 'dist-test'), profile));
+  /* extension#95: the page the browser opens by itself when the extension is installed is waited for first, until it
+     is there and has loaded, as options-shown-again.test.mjs, options-queue-change.test.mjs and
+     queued-selection.test.mjs do; only then is the page that stands aside opened. The browser opens that options
+     page in the page that is in front when that page is still blank: a page of ours that was opened before it was
+     taken for it, and its going to the manifest then ended, once, as "Navigation to …/manifest.json is interrupted
+     by another navigation to …/options.html". The options page is not used: this file opens its own */
+  const first = await until('the options page of the first start', () => context.pages().find((p) => p.url().startsWith(OPTIONS())));
+  await first.waitForLoadState();
   await standAside();
-  /* the page the browser opens by itself when the extension is installed is not used: this file opens its own */
-  await until('the options page of the first start', () => context.pages().find((p) => p.url().startsWith(OPTIONS())), 4000).catch(() => null);
   await closeOptions();
   await openOptions();
   lang = await inWorker(() => chrome.i18n.getMessage('lang'));
