@@ -1,6 +1,7 @@
 /* Saves that have not reached the core yet: the browser was offline, it is not connected, or the core could
    not answer just now. Pure: the caller keeps the list in chrome.storage.local. */
 import { selectionOf } from './items.ts';
+import { asCarried, carried } from './key.ts';
 import type { PendingSave, SaveResult } from './types.ts';
 
 export const QUEUE_MAX_ITEMS = 100;
@@ -131,11 +132,41 @@ export const SELECTION_KEY = ':selection';
     when the button is pressed and never changes when the page is sent again, so however often one press is sent,
     its selection goes out under one key, and the core keeps one item for a key (it answers the first answer again
     for seven days). A press made again has a new key, and so has its selection. A key is a UUID, 36 characters;
-    with what is put after it, 46: the contract takes 8 to 128. */
+    with what is put after it, 46: the contract takes 8 to 128.
+    extension#100: how the two are put together is in `keyOfSelection`, for the one kind of page's key with which
+    no request can be made once `SELECTION_KEY` stands after it. */
 export function selectionLeft(page: PendingSave, answer: SaveResult): PendingSave | null {
   const request = answer.status === 'duplicate' ? selectionOf(page.request) : null;
-  return request ? { key: `${page.key}${SELECTION_KEY}`, request, at: page.at } : null;
+  return request ? { key: keyOfSelection(page.key), request, at: page.at } : null;
 }
+
+/** extension#100. The key of a selection's own save, from its page's key: the page's key as it is stored and
+    `SELECTION_KEY` after it, as it always was, wherever a request can be made with that text. It may have gone
+    out under that text before, so it is the same text, letter for letter: under another the core would keep the
+    selection a second time. That holds also where the page's key ends in a blank or a tab, which then stands in
+    the middle of the selection's key and is sent so.
+    One kind of page's key is different. The page's own request goes out under the page's key as the head carries
+    it: the browser takes the tabs, blanks, line feeds and carriage returns off its two ends. So a page's key that
+    ends in a line feed or a carriage return does go out, and is answered. With `SELECTION_KEY` after it, that
+    line break stands in the middle, and with such a text the browser makes no request (lib/key.ts, `carried`):
+    `fetch` ended before anything was sent, which is taken for no answer, to be tried again later. The page was
+    answered "already saved" at every look, its selection was never sent, and the page stayed at the head of the
+    queue with every save behind it. Nothing was said.
+    There, and only there, the selection's key is made of the page's key as the page went out under it
+    (`asCarried`: without those ends) and `SELECTION_KEY`. No request was ever made with the text that stood
+    there before, so the core keeps nothing under it, and the key that stands there now cannot make a second item
+    of one selection. The page's key is not touched, here or in what is stored: the page went out under it.
+    It is still made of the page's key and of nothing else, and the runtime says the same of the same text every
+    time, so one press still has one key for its selection however often it is sent.
+    A page under a key no request can be made with at all does not come here: its own request is never answered,
+    and the read of the queue gives such a save a new key before it is sent (extension#98). Asked all the same,
+    `asCarried` hands such a key back as it is, so the selection's key is what it always was, and nothing is
+    thrown. Nor does it come here when the runtime cannot be asked: then `carried` says yes to every text.
+    The extension never writes a key with anything at its ends; this is for what is stored all the same. */
+const keyOfSelection = (page: string): string => {
+  const whole = `${page}${SELECTION_KEY}`;
+  return carried(whole) ? whole : `${asCarried(page)}${SELECTION_KEY}`;
+};
 
 /* ---------------------------------------------------------------- sending what waits */
 

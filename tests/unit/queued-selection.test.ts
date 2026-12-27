@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { bareQueue } from '../../src/lib/address.ts';
 import { selectionOf } from '../../src/lib/items.ts';
+import { carried } from '../../src/lib/key.ts';
 import { lineOf } from '../../src/lib/notsaved.ts';
 import { BUSY_GIVE_UP_AT, BUSY_WAIT_MS, flush, replay, SELECTION_KEY, selectionLeft, type Answer } from '../../src/lib/queue.ts';
 import type { PendingSave, SaveRequest, SaveResult } from '../../src/lib/types.ts';
@@ -429,4 +430,185 @@ test('a page that an older version queued with a `user:password@` part in its ad
   assert.match(whole(worker, 'async function flushQueue('), /withQueue\(async \(queue\) => \{[^]*?\bflush\(queue, \(entry\) => replay\(entry, /, 'the saves `replay` is given are the ones `withQueue` handed over');
   /* extension#93: with its keys, which are given to the queue that is already without the part */
   assert.match(whole(worker, 'function withQueue<'), /\bconst bared = bareQueue\(queue\);\n +const waiting = keyed\(bared, newKey\);\n[^]*?\bchange\(waiting\)/, '`withQueue` hands the queue over as it is to wait: without the part');
+});
+
+/* ---------------------------------------------------------------- extension#100: a page's key that ends in a line break */
+
+/* A save's key goes out as a head of the request, and the browser takes the tabs, blanks, line feeds and carriage
+   returns off both ends of it. A page whose key ends in a line feed or a carriage return therefore goes out, under
+   its key without that end. With ":selection" after such a key the line break stands in the middle, and with that
+   text no request can be made (extension#98; lib/key.ts, `carried`): the page was answered "already saved", its
+   selection was never sent, the page stayed at the head of the queue and the saves behind it with it.
+   The page's key is not given up for another: the page went out under it. Only the selection's key is made
+   differently, and only where no request can be made with the page's key and ":selection": there it is the page's
+   key as the page went out under it, and ":selection". A selection's key a request is made with is the key it
+   was: it may have reached the core. The extension never writes such a key; this is for what is stored all the
+   same. */
+
+/** the head a save's key goes out as (lib/api.ts, `saveItem`) */
+const HEAD = 'Idempotency-Key';
+/** A key as the head carries it: what this runtime makes of it. tests/e2e/queue-entry-bad-image-or-title.test.mjs
+    asks the browser the same and holds it against what the core hears. */
+const asTheHeadCarries = (key: string): string => new Headers([[HEAD, key]]).get(HEAD)!;
+/** The same as the Fetch standard says it (https://fetch.spec.whatwg.org/#concept-header-value-normalize), written
+    out: the tabs, blanks, line feeds and carriage returns at both ends are taken off, and nothing else. It is
+    written out here only, to hold the runtime's answer against: the source does not have it. */
+const withoutItsEnds = (key: string): string => key.replace(/^[\t\n\r ]+/, '').replace(/[\t\n\r ]+$/, '');
+/** a code unit as it is written: U+000A */
+const named = (unit: number) => `U+${unit.toString(16).toUpperCase().padStart(4, '0')}`;
+/** what is left of that page to be saved by itself, under `key` */
+const itsSelection = (key: string): PendingSave => ({ key, request: { kind: 'text', text: WORDS, url: PAGE, title: TITLE, entry: 'toolbar' }, at: 1000 });
+
+const K100 = '00000000-0000-4000-8000-000000000100'; // made up: a UUID, as the worker makes a key
+/** Keys of a page with which a request is made also when ":selection" stands after them: [what it is, the page's
+    key, what the head carries of it, what the head carries of the selection's key] */
+const AS_BEFORE: [what: string, key: string, ofThePage: string, ofTheSelection: string][] = [
+  ['a UUID', K100, K100, `${K100}:selection`],
+  ['a line feed before it', `\n${K100}`, K100, `${K100}:selection`],
+  ['a carriage return and a line feed before it', `\r\n${K100}`, K100, `${K100}:selection`],
+  ['a blank before it', ` ${K100}`, K100, `${K100}:selection`],
+  ['a tab before it', `\t${K100}`, K100, `${K100}:selection`],
+  ['a blank after it', `${K100} `, K100, `${K100} :selection`],
+  ['a tab after it', `${K100}\t`, K100, `${K100}\t:selection`],
+  ['a blank and a tab after it', `${K100} \t`, K100, `${K100} \t:selection`],
+  ['a line feed before it and a blank after it', `\n${K100} `, K100, `${K100} :selection`],
+  ['U+00A0 after it (a no-break space)', `${K100}\u00a0`, `${K100}\u00a0`, `${K100}\u00a0:selection`],
+  ['U+00A0 before it', `\u00a0${K100}`, `\u00a0${K100}`, `\u00a0${K100}:selection`],
+];
+/** Keys of a page with which no request can be made once ":selection" stands after them: [what it is, the page's
+    key, what the head carries of it]. The selection goes out under that and ":selection". */
+const IN_A_LINE_BREAK: [what: string, key: string, ofThePage: string][] = [
+  ['a line feed after it', `${K100}\n`, K100],
+  ['a carriage return after it', `${K100}\r`, K100],
+  ['a carriage return and a line feed after it', `${K100}\r\n`, K100],
+  ['a blank and a line feed after it', `${K100} \n`, K100],
+  ['a line feed and a blank after it', `${K100}\n `, K100],
+  ['a tab and a carriage return after it', `${K100}\t\r`, K100],
+  ['a line feed before it and after it', `\n${K100}\n`, K100],
+  ['a carriage return, a line feed and a tab after it', `${K100}\r\n\t`, K100],
+  ['all four before it and after it', ` \t\r\n${K100}\n\r\t `, K100],
+  ['U+00A0 and a line feed after it', `${K100}\u00a0\n`, `${K100}\u00a0`],
+  ['U+00A0 before it and a line feed after it', `\u00a0${K100}\n`, `\u00a0${K100}`],
+  ['U+000B before it (a vertical tab) and a line feed after it', `\u000b${K100}\n`, `\u000b${K100}`],
+];
+/** The worker's `send` as far as the key goes, in front of a core of these cases: with a key no request can be
+    made with, nothing goes out and nothing comes back (the browser's `fetch` ends before anything is sent, which
+    the worker takes for no answer); any other save reaches the core under its key as the head carries it. */
+const throughAHead = (c: ReturnType<typeof core>) => async (e: PendingSave): Promise<Answer> => (carried(e.key) ? c.send({ ...e, key: asTheHeadCarries(e.key) }) : refused(0));
+/** one look at the queue through that */
+const lookThroughAHead = (queue: PendingSave[], c: ReturnType<typeof core>) => flush(queue, (entry) => replay(entry, throughAHead(c)), () => 0);
+
+test('a page whose key makes a request also with ":selection" after it (a UUID as the worker makes one; line feeds, carriage returns, blanks and tabs before it; a blank, a tab or a no-break space after it): the selection\'s key is the page\'s key as it is stored and ":selection", letter for letter, as it always was; through the queue the core hears it as the head carries it, with the blank or the tab the page\'s key ends in standing in the middle of it (extension#100)', async () => {
+  assert.equal(AS_BEFORE.length, 11);
+  for (const [what, key, ofThePage, ofTheSelection] of AS_BEFORE) {
+    assert.equal(carried(`${key}:selection`), true, `${what}: a request is made with the page's key and ":selection"`);
+    assert.equal(asTheHeadCarries(key), ofThePage, `${what}: what the page goes out under`);
+    assert.deepEqual(selectionLeft(page(key), THERE), itsSelection(`${key}:selection`), what);
+    assert.equal(asTheHeadCarries(`${key}:selection`), ofTheSelection, `${what}: what the selection goes out under`);
+  }
+  /* the keys the worker makes */
+  for (let i = 0; i < 100; i++) {
+    const made = crypto.randomUUID();
+    assert.equal(selectionLeft(page(made), THERE)!.key, `${made}:selection`);
+  }
+  /* through the queue: the page, its selection, and the save behind them */
+  for (const [what, key, ofThePage, ofTheSelection] of AS_BEFORE) {
+    const c = core(() => null, { byWords: false });
+    c.items.push({ kind: 'link', url: PAGE });
+    const r = await lookThroughAHead([page(key), plainPage('behind-it-0100')], c);
+    assert.deepEqual(r, { sent: 2, remaining: [], rejected: [], stopped: 'empty' }, what);
+    assert.deepEqual(c.requests, [{ key: ofThePage, kind: 'link' }, { key: ofTheSelection, kind: 'text' }, { key: 'behind-it-0100', kind: 'link' }], what);
+  }
+  /* the two that show it: the blank and the tab are in the middle of the selection's key, and stay there */
+  assert.equal(selectionLeft(page(`${K100} `), THERE)!.key, '00000000-0000-4000-8000-000000000100 :selection');
+  assert.equal(selectionLeft(page(`${K100}\t`), THERE)!.key, '00000000-0000-4000-8000-000000000100\t:selection');
+});
+
+test('a page whose key ends in a line feed or a carriage return (alone, or with blanks and tabs around it): the page\'s own request is made, and none can be made with that key and ":selection"; the selection\'s key is the page\'s key as the page went out under it, without the tabs, blanks, line feeds and carriage returns at its ends, and ":selection"; a request is made with it; nothing but the page\'s key goes into it; a no-break space or a vertical tab at an end stays, which `trim` would take off (extension#100)', () => {
+  assert.equal(IN_A_LINE_BREAK.length, 12);
+  for (const [what, key, ofThePage] of IN_A_LINE_BREAK) {
+    assert.equal(carried(key), true, `${what}: the page's own request is made`);
+    assert.equal(carried(`${key}:selection`), false, `${what}: no request can be made with the page's key and ":selection"`);
+    assert.equal(asTheHeadCarries(key), ofThePage, `${what}: what the page went out under`);
+    assert.equal(withoutItsEnds(key), ofThePage, `${what}: the same, written out`);
+    const left = selectionLeft(page(key), THERE);
+    assert.deepEqual(left, itsSelection(`${ofThePage}:selection`), what);
+    assert.equal(carried(left!.key), true, `${what}: a request is made with the selection's key`);
+    assert.equal(asTheHeadCarries(left!.key), left!.key, `${what}: and the head carries it as it is`);
+    assert.equal(selectionLeft(page(key, { reached: true, busy: { times: 3, until: 99 }, at: 5000 }), THERE)!.key, left!.key, `${what}: nothing but the page's key goes into it`);
+  }
+  assert.deepEqual(
+    IN_A_LINE_BREAK.filter(([, key, ofThePage]) => key.trim() !== ofThePage).map(([what]) => what),
+    ['U+00A0 and a line feed after it', 'U+00A0 before it and a line feed after it', 'U+000B before it (a vertical tab) and a line feed after it'],
+    'with these three `trim` would take off more than the browser does, and the selection would go out under another key than its page did',
+  );
+});
+
+test('this runtime takes off the two ends of a key what the standard says and nothing else: for every code unit there is, in front of a key, behind it and on both sides of it, whenever a head is made with the text, the head carries it without the tabs, blanks, line feeds and carriage returns at its ends; those four are the only ones it takes off (extension#100)', () => {
+  const off: Record<'before' | 'after', string[]> = { before: [], after: [] };
+  for (let unit = 0; unit <= 0xffff; unit++) {
+    const c = String.fromCharCode(unit);
+    for (const [where, text] of [['before', `${c}made-up-100`], ['after', `made-up-100${c}`], ['around', `${c}made-up-100${c}`]] as const) {
+      if (!carried(text)) continue;
+      const head = asTheHeadCarries(text);
+      if (head !== withoutItsEnds(text)) assert.fail(`${named(unit)} ${where}: the head carries ${JSON.stringify(head)}, and the standard says ${JSON.stringify(withoutItsEnds(text))}`);
+      if (where !== 'around' && head !== text) off[where].push(named(unit));
+    }
+  }
+  assert.deepEqual(off, { before: ['U+0009', 'U+000A', 'U+000D', 'U+0020'], after: ['U+0009', 'U+000A', 'U+000D', 'U+0020'] }, 'a tab, a line feed, a carriage return and a blank, at either end');
+});
+
+test('for every code unit there is, in front of a page\'s key, behind it and on both sides of it: whenever a request is made with the page\'s key, one is made with its selection\'s key; that key is the page\'s key and ":selection" wherever a request is made with that, and another only where the page\'s key ends in a line feed or a carriage return: there it is the page\'s key without its ends and ":selection" (extension#100)', () => {
+  const another: Record<'before' | 'after' | 'around', string[]> = { before: [], after: [], around: [] };
+  let pages = 0;
+  for (let unit = 0; unit <= 0xffff; unit++) {
+    const c = String.fromCharCode(unit);
+    for (const [where, text] of [['before', `${c}${K100}`], ['after', `${K100}${c}`], ['around', `${c}${K100}${c}`]] as const) {
+      if (!carried(text)) continue; // no request is made with the page's key: the read of the queue gives such a save a new one (extension#98)
+      pages += 1;
+      const whole = `${text}:selection`;
+      const want = carried(whole) ? whole : `${withoutItsEnds(text)}:selection`;
+      const key = selectionLeft(page(text), THERE)!.key;
+      if (key !== want) assert.fail(`${named(unit)} ${where}: the selection's key is ${JSON.stringify(key)}, not ${JSON.stringify(want)}`);
+      if (!carried(key)) assert.fail(`${named(unit)} ${where}: no request can be made with the selection's key ${JSON.stringify(key)}`);
+      if (key !== whole) another[where].push(named(unit));
+    }
+  }
+  assert.deepEqual(another, { before: [], after: ['U+000A', 'U+000D'], around: ['U+000A', 'U+000D'] }, 'another key only where the page\'s key ends in a line feed or a carriage return');
+  assert.equal(pages, 3 * 256 - 3, 'every code unit up to U+00FF but NUL, at each of the three places: with those a request is made with the page\'s key');
+});
+
+test('through the queue: a page the core has already, with selected text, under a key that ends in a line break, in front of a save: the page goes out under its key as the head carries it, its selection under that key and ":selection", and the save behind them goes out; the queue is empty. Sent again, as a press whose answer was lost is: every request under the same two keys, and the core keeps one text (extension#100)', async () => {
+  for (const [what, key, ofThePage] of IN_A_LINE_BREAK) {
+    const c = core(() => null, { byWords: false }); // a text is told apart by its key alone: a key that changed would be a second text
+    c.items.push({ kind: 'link', url: PAGE });
+    const r = await lookThroughAHead([page(key), plainPage('behind-it-0100')], c);
+    assert.deepEqual(r, { sent: 2, remaining: [], rejected: [], stopped: 'empty' }, `${what}: the page with its selection and the save behind it are done, and nothing waits`);
+    assert.deepEqual(c.requests, [{ key: ofThePage, kind: 'link' }, { key: `${ofThePage}:selection`, kind: 'text' }, { key: 'behind-it-0100', kind: 'link' }], what);
+    assert.deepEqual(c.heard, [[ofThePage, 'duplicate'], [`${ofThePage}:selection`, 'saved'], ['behind-it-0100', 'duplicate']], what);
+    /* the same press, read from what is stored and sent again, three times */
+    for (let again = 0; again < 3; again++) {
+      const once = await lookThroughAHead(JSON.parse(JSON.stringify([page(key)])) as PendingSave[], c);
+      assert.deepEqual(once, { sent: 1, remaining: [], rejected: [], stopped: 'empty' }, what);
+    }
+    assert.deepEqual([...new Set(c.requests.map((x) => x.key))].sort(), [ofThePage, `${ofThePage}:selection`, 'behind-it-0100'].sort(), `${what}: every request under the same keys`);
+    assert.equal(texts(c).length, 1, `${what}: one text`);
+    assert.deepEqual(c.heard.filter(([k]) => k === `${ofThePage}:selection`).map(([, said]) => said), ['saved', 'saved', 'saved', 'saved'], `${what}: answered the first answer each time`);
+  }
+});
+
+test('a page under a key no request can be made with never comes here: the read of the queue gives it a new key (extension#98), and its selection is asked for only after the page\'s own request was answered. Asked all the same, the selection\'s key is that key and ":selection" as it always was, taking the ends off does not help it, and nothing is thrown (extension#100)', () => {
+  const NOT_CARRIED: [what: string, key: string][] = [
+    ['a line feed in it', 'made-up\n100-key'],
+    ['a line feed and a no-break space after it', `${K100}\n\u00a0`],
+    ['NUL after it', `${K100}\u0000`],
+    ['NUL and a line feed after it', `${K100}\u0000\n`],
+    ['Chinese', '\u7f16\u9020\u7684-100'],
+    ['Chinese and a line feed after it', '\u7f16\u9020\u7684-100\n'],
+  ];
+  for (const [what, key] of NOT_CARRIED) {
+    assert.equal(carried(key), false, `${what}: no request is made with the page's key`);
+    assert.deepEqual(selectionLeft(page(key), THERE), itsSelection(`${key}:selection`), what);
+    assert.equal(carried(`${withoutItsEnds(key)}:selection`), false, `${what}: nor with the key without its ends and ":selection"`);
+  }
 });

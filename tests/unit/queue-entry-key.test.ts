@@ -23,6 +23,7 @@ import { test } from 'node:test';
 import { bareQueue } from '../../src/lib/address.ts';
 import { isKey, keyed } from '../../src/lib/key.ts';
 import { carried } from '../../src/lib/key.ts';
+import { asCarried } from '../../src/lib/key.ts';
 import { readdirSync } from 'node:fs';
 import { keptAt, lineOf, NOT_SAVED_MS, withLine, withoutLine } from '../../src/lib/notsaved.ts';
 import { flush, replay, selectionLeft, type Answer } from '../../src/lib/queue.ts';
@@ -504,6 +505,96 @@ test('when this runtime cannot be asked (it has no `Headers`; or one that throws
   assert.deepEqual(keyed(queue, keys.next).map((entry) => entry.key), [key(1), key(50), key(51)], 'asked again: the two get their keys');
 });
 
+/* ---------------------------------------------------------------- extension#100: a key as it goes out */
+
+/** a text without the tabs, blanks, line feeds and carriage returns at its two ends: what the Fetch standard says
+    a head carries of it (https://fetch.spec.whatwg.org/#concept-header-value-normalize), written out here only */
+const withoutEnds = (text: string): string => text.replace(/^[\t\n\r ]+/, '').replace(/[\t\n\r ]+$/, '');
+
+test('what a key goes out as: `asCarried` gives what this runtime`s head carries of it, which is the key without the tabs, blanks, line feeds and carriage returns at its two ends and with everything else of it as it was; a key no head is made with comes back as it is; so it does with every code unit there is, in the middle of a key, in front of it and behind it; asked twice it says the same, and nothing is thrown (extension#100)', () => {
+  for (const [what, text, made] of LINE) {
+    assert.equal(asCarried(text), made ? new Headers([['Idempotency-Key', text]]).get('Idempotency-Key') : text, what);
+    assert.equal(asCarried(text), made ? withoutEnds(text) : text, `${what}: by the standard`);
+    assert.equal(asCarried(asCarried(text)), asCarried(text), `${what}: asked of what it gave`);
+  }
+  assert.equal(asCarried('\r\nmade-up-98-crlf-around\r\n'), 'made-up-98-crlf-around');
+  assert.equal(asCarried(' \t\r\nmade-up 100\tkey\n\r\t '), 'made-up 100\tkey', 'what stands in the middle stays');
+  assert.equal(asCarried('\u00a0made-up-98-nbsp-around\u00a0'), '\u00a0made-up-98-nbsp-around\u00a0', 'a no-break space stays: `trim` would take it off');
+  assert.equal(asCarried('\u000bmade-up-100\u000c\n'), '\u000bmade-up-100\u000c', 'a vertical tab and a form feed stay');
+  assert.equal(asCarried('made-up\n100'), 'made-up\n100', 'no head is made with it: as it is');
+  assert.equal(asCarried(' \n '), '', 'nothing but what is taken off: nothing is left');
+  const off: Record<'inside' | 'before' | 'after', string[]> = { inside: [], before: [], after: [] };
+  for (let unit = 0; unit <= 0xffff; unit++) {
+    const c = String.fromCharCode(unit);
+    for (const [where, text] of [['inside', `made-up${c}100`], ['before', `${c}made-up-100`], ['after', `made-up-100${c}`]] as const) {
+      const out = asCarried(text);
+      const want = byTheStandard(text) ? withoutEnds(text) : text;
+      if (out !== want) assert.fail(`${named(unit)} ${where}: ${JSON.stringify(out)}, and the standard says ${JSON.stringify(want)}`);
+      if (out !== text) off[where].push(named(unit));
+    }
+  }
+  assert.deepEqual(off, { inside: [], before: ['U+0009', 'U+000A', 'U+000D', 'U+0020'], after: ['U+0009', 'U+000A', 'U+000D', 'U+0020'] }, 'a tab, a line feed, a carriage return and a blank, at either end, and nothing else anywhere');
+});
+
+test('when this runtime cannot be asked (it has no `Headers`; one that throws whatever it is handed; one whose head hands back what is no text), `asCarried` gives the key back as it is and throws nothing, as `carried` says yes to every text then; and the key of a selection`s own save is the page`s key and ":selection", as it was before extension#100, whatever the page`s key ends in. When the runtime answers again, the page`s key that ends in a line feed goes out without it, and so does its selection`s (extension#100)', () => {
+  const real = Object.getOwnPropertyDescriptor(globalThis, 'Headers')!;
+  const page = (k: string): PendingSave => ({ key: k, request: { kind: 'link', url: 'https://example.com/made-up-100', title: 'A made-up page 100', text: WORDS, entry: 'toolbar' }, at: 1000 });
+  const stands: [what: string, value: unknown][] = [
+    ['no `Headers`', undefined],
+    ['a `Headers` that throws an error whatever it is handed', class { constructor() { throw new TypeError('made up: no head is made here'); } }],
+    ['a `Headers` that throws what is no error', function Headers() { throw 'made up'; }],
+    ['a `Headers` whose head hands back nothing', class { get() { return null; } }],
+    ['a `Headers` whose head hands back what is no text', class { get() { return 5; } }],
+    ['a `Headers` that makes a head and throws when it is asked for it', class { get() { throw new TypeError('made up: the head is not handed over'); } }],
+  ];
+  try {
+    for (const [what, value] of stands) {
+      Object.defineProperty(globalThis, 'Headers', { value, configurable: true, writable: true, enumerable: false });
+      for (const text of ['made-up-100-in-order', 'made-up-100-lf-after\n', ' made-up-100-blanks ', 'made-up\n100', '\u7f16\u9020\u7684-100']) {
+        assert.equal(asCarried(text), text, `${what}: ${JSON.stringify(text)} comes back as it is`);
+        assert.equal(carried(text), true, `${what}: and nothing is said against it`);
+        assert.equal(selectionLeft(page(text), THERE)!.key, `${text}:selection`, `${what}: the selection's key is the page's key and ":selection"`);
+      }
+    }
+  } finally {
+    Object.defineProperty(globalThis, 'Headers', real);
+  }
+  assert.equal(asCarried('made-up-100-lf-after\n'), 'made-up-100-lf-after');
+  assert.equal(selectionLeft(page('made-up-100-lf-after\n'), THERE)!.key, 'made-up-100-lf-after:selection');
+});
+
+test('as the worker reads the queue (`bareQueue`, then `keyed`), pages with selected text under keys of every kind: a page under a key no request can be made with gets a new key, a page under any other is the record it was, also one whose key ends in a line break; so each page that is sent, and may be answered "already saved", has a key a request is made with, and of each the selection`s key is one a request is made with too: taking the ends off never leaves one that is not (extension#100)', () => {
+  const selected = (k: string, n: number): PendingSave => ({ key: k, request: { kind: 'link', url: `https://example.com/made-up-100-${n}`, title: `A made-up page 100-${n}`, text: WORDS, entry: 'toolbar' }, at: 1000 + n });
+  /** [the page's key as it is stored, what it waits under (null: a new key), its selection's key from the key it waits under] */
+  const kinds: [stored: string, waits: string | null, selection: (waits: string) => string][] = [
+    ['made-up-100-a', 'made-up-100-a', (k) => `${k}:selection`],
+    ['made-up-100-b ', 'made-up-100-b ', (k) => `${k}:selection`],
+    ['\nmade-up-100-c', '\nmade-up-100-c', (k) => `${k}:selection`],
+    ['made-up-100-d\n', 'made-up-100-d\n', () => 'made-up-100-d:selection'],
+    ['made-up-100-e\r\n\t', 'made-up-100-e\r\n\t', () => 'made-up-100-e:selection'],
+    ['made-up-100-f\u00a0\n', 'made-up-100-f\u00a0\n', () => 'made-up-100-f\u00a0:selection'],
+    ['made-up\n100-g', null, (k) => `${k}:selection`],
+    ['made-up-100-h\n\u00a0', null, (k) => `${k}:selection`],
+    ['made-up-100-i\u0000\n', null, (k) => `${k}:selection`],
+    ['\u7f16\u9020\u7684-100-j\n', null, (k) => `${k}:selection`],
+  ];
+  const stored = kinds.map(([k], n) => selected(k, n));
+  const keys = maker();
+  const waiting = keyed(bareQueue(stored), keys.next);
+  assert.deepEqual(keys.made, [key(50), key(51), key(52), key(53)], 'a new key for each of the four no request can be made with, and for no other');
+  let given = 0;
+  kinds.forEach(([was, waits, selection], n) => {
+    const entry = waiting[n]!;
+    if (waits === null) assert.deepEqual(entry, { ...stored[n]!, key: key(50 + given++) }, `${JSON.stringify(was)}: a new key, and everything else of it as it was`);
+    else assert.equal(entry, stored[n], `${JSON.stringify(was)}: the record it was`);
+    assert.equal(carried(entry.key), true, `${JSON.stringify(was)}: what is sent has a key a request is made with`);
+    const own = selectionLeft(entry, THERE)!;
+    assert.equal(own.key, selection(entry.key), `${JSON.stringify(was)}: its selection's key`);
+    assert.equal(carried(own.key), true, `${JSON.stringify(was)}: a request is made with its selection's key`);
+  });
+  /* and so for every text there is in front of a key, behind it and on both sides of it: tests/unit/queued-selection.test.ts */
+});
+
 /* ---------------------------------------------------------------- the places in the code that hold it together */
 
 /** every source file of the extension that is written by hand: its path under src/ */
@@ -547,7 +638,9 @@ test('the worker gives the keys in the one place that reads the queue, to the qu
   assert.ok(options.includes("chrome.runtime.sendMessage({ type: 'ke-seen', key: line.key })"));
   assert.ok(!/keyed\(|isKey\(|randomUUID|lib\/key/.test(options), 'the options page gives no key: it shows the lines as they are stored');
   /* the selection's key is made from the page that is handed over, and a line's key is its save's */
-  assert.ok(read('lib/queue.ts').includes('  return request ? { key: `${page.key}${SELECTION_KEY}`, request, at: page.at } : null;\n'));
+  assert.ok(read('lib/queue.ts').includes('  return request ? { key: keyOfSelection(page.key), request, at: page.at } : null;\n'));
+  /* extension#100: and of nothing but the page's key: as it is stored where a request can be made with it and ":selection", as it goes out where not */
+  assert.ok(read('lib/queue.ts').includes('\nconst keyOfSelection = (page: string): string => {\n  const whole = `${page}${SELECTION_KEY}`;\n  return carried(whole) ? whole : `${asCarried(page)}${SELECTION_KEY}`;\n};\n'));
   assert.ok(read('lib/notsaved.ts').includes('  const { key, request } = ended.entry;\n'));
   /* lib/key.ts: the keys are handed in; nothing there makes one, reads a clock or touches what is stored */
   const code = read('lib/key.ts').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -571,6 +664,14 @@ test('the worker gives the keys in the one place that reads the queue, to the qu
       '  const out = all.map((one) => (has(one) ? one : { ...one, key: newKey() }));',
       '  return out.every((one, i) => one === all[i]) ? all : out;',
       '}',
+      'export const asCarried = (key: string): string => {',
+      '  try {',
+      '    const head = new Headers([[HEAD, key]]).get(HEAD);',
+      "    return typeof head === 'string' ? head : key;",
+      '  } catch {',
+      '    return key;',
+      '  }',
+      '};',
     ].join('\n'),
     'all there is in it',
   );
@@ -580,5 +681,12 @@ test('the worker gives the keys in the one place that reads the queue, to the qu
   assert.equal(sourceFiles().reduce((n, path) => n + read(path).split("'Idempotency-Key'").length - 1, 0), 2, 'and in the whole source in those two places: where it is sent and where it is asked about');
   assert.ok(!/crypto|randomUUID|Math\.random|Date\.now|new Date|chrome\./.test(code), 'no key is made there, and there is no clock and no storage');
   /* nothing else in the source gives a key or says what one is */
-  for (const path of ['lib/address.ts', 'lib/queue.ts', 'lib/notsaved.ts', 'lib/store.ts', 'page.ts']) assert.ok(!/keyed\(|isKey\(|lib\/key|\.\/key\.ts/.test(read(path)), path);
+  for (const path of ['lib/address.ts', 'lib/notsaved.ts', 'lib/store.ts', 'page.ts']) assert.ok(!/keyed\(|isKey\(|lib\/key|\.\/key\.ts/.test(read(path)), path);
+  /* extension#100: lib/queue.ts asks two things about a key (can a request be made with it, what does it go out as) and
+     takes nothing else from there: this line, letter for letter, is the one place it names that file in its code. It
+     gives no key, makes none, and says nothing about what one is */
+  const queue = read('lib/queue.ts');
+  assert.ok(queue.includes("\nimport { asCarried, carried } from './key.ts';\n"), 'the two questions, and nothing else');
+  assert.equal(queue.replace(/\/\*[\s\S]*?\*\//g, '').split('key.ts').length - 1, 1, 'named once in its code: in that line');
+  assert.ok(!/keyed\(|isKey\(|randomUUID|crypto/.test(queue), 'lib/queue.ts gives no key and makes none');
 });
