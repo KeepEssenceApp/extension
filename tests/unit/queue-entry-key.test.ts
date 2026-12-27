@@ -91,9 +91,12 @@ const TEXTS: [what: string, key: string][] = [
   ['with a line break in it', 'made-up\nkey'],
   ['not in Latin letters', '编造的'],
 ];
-/** extension#98. Of those, the two no request can be made with as the key of a save, and the nine one is made with. */
+/** extension#98. Of those, the two no request can be made with as the key of a save. extension#103: the one a
+    request is made with while the head carries nothing of it, the blank. And the eight a request is made with
+    that goes out under a key. */
 const NOT_CARRIED = TEXTS.filter(([what]) => what === 'with a line break in it' || what === 'not in Latin letters');
-const CARRIED = TEXTS.filter((one) => !NOT_CARRIED.includes(one));
+const EMPTIED = TEXTS.filter(([what]) => what === 'a blank');
+const CARRIED = TEXTS.filter((one) => !NOT_CARRIED.includes(one) && !EMPTIED.includes(one));
 
 /* ---------------------------------------------------------------- what a key is, and the one function that gives one */
 
@@ -120,8 +123,8 @@ test('a save that has no key (none at all, an empty text, undefined, null, a num
   }
 });
 
-test('a save whose key is a text a request can be made with is the record it was, whatever else the text is (one the contract does not take): the same list comes back and no key is made (extension#98: until then this was so for every text that is not empty, also for the two a header cannot carry; what they get now is in the case behind this one)', () => {
-  assert.deepEqual([CARRIED.length, NOT_CARRIED.length], [9, 2], 'nine of the eleven texts, and the two');
+test('a save whose key is a text a request can be made with, and of which something goes out, is the record it was, whatever else the text is (one the contract does not take): the same list comes back and no key is made (extension#98: until then this was so for every text that is not empty, also for the two a header cannot carry; what they get now is in the case behind this one. extension#103: and until then for the blank, a key the head carries nothing of; it gets a new key now, here and in the cases of extension#103 further down)', () => {
+  assert.deepEqual([CARRIED.length, NOT_CARRIED.length, EMPTIED.length], [8, 2, 1], 'eight of the eleven texts, the two, and the blank');
   for (const [what, text] of CARRIED) {
     const queue = [save(1), save(2, { key: text }), save(3)];
     assert.equal(keyed(queue, never), queue, `${what}: the same list`);
@@ -136,6 +139,19 @@ test('a save whose key is a text a request can be made with is the record it was
   const got = keyed(mixed, maker().next);
   assert.ok(all.every((entry, i) => got[i] === entry), 'the records they were');
   assert.equal(got[all.length]!.key, key(50));
+  /* extension#103: the blank is a key and a request is made with it, as before; the head carries nothing of it, so
+     the save under it gets a new key, and the saves around it are the records they were */
+  for (const [what, text] of EMPTIED) {
+    assert.ok(isKey(text) && carried(text), `${what}: a key, and a request is made with it`);
+    assert.equal(asCarried(text), '', `${what}: the head carries nothing of it`);
+    const queue = [save(1), save(2, { key: text }), save(3)];
+    const keys = maker();
+    const now = keyed(queue, keys.next);
+    assert.deepEqual(now.map((e) => e.key), [key(1), key(50), key(3)], `${what}: a new key`);
+    assert.deepEqual(keys.made, [key(50)], `${what}: one key is made`);
+    assert.ok(now[0] === queue[0] && now[2] === queue[2], `${what}: the saves around it are the records they were`);
+    assert.deepEqual(now[1], { ...queue[1]!, key: key(50) }, `${what}: everything else of it as it was`);
+  }
 });
 
 test('a save whose key is a text no request can be made with (a line break in it; letters that are not Latin) gets a new key, as a save without a key does: everything else of it is what it was, the saves around it are the records they were, the list that was stored is not changed; two saves under the same such text get a key each; a key is made only for a save that needs one, in the order of the queue; what was written is read as it is, so the save has the key it got however often it is read (extension#98)', () => {
@@ -819,7 +835,7 @@ test('the worker gives the keys in the one place that reads the queue, to the qu
       '};',
       'export const carried = (key: string): boolean => makesHead(key) || !makesHead(IN_ORDER);',
       'export function keyed<T extends { key: string }>(all: T[], newKey: () => string): T[] {',
-      "  const has = (one: T): boolean => isKey(one.key) && (!('request' in one) || carried(one.key));",
+      "  const has = (one: T): boolean => isKey(one.key) && (!('request' in one) || (carried(one.key) && goesOut(one.key)));",
       '  const out = all.map((one) => (has(one) ? one : { ...one, key: newKey() }));',
       '  return out.every((one, i) => one === all[i]) ? all : out;',
       '}',
@@ -831,9 +847,15 @@ test('the worker gives the keys in the one place that reads the queue, to the qu
       '    return key;',
       '  }',
       '};',
+      'const goesOut = (key: string): boolean => isKey(asCarried(key)) || !isKey(asCarried(IN_ORDER));',
     ].join('\n'),
     'all there is in it',
   );
+  /* extension#103: whether anything of a key goes out is asked in that one line of `keyed`, of a save and after
+     `carried`; it is not handed out of the file, and nothing else in the source names it or asks it its own way */
+  assert.equal(code.split('goesOut').length - 1, 2, 'said once and asked once');
+  assert.deepEqual(sourceFiles().filter((path) => /\bgoesOut\b/.test(read(path).replace(/\/\*[\s\S]*?\*\//g, ''))), ['lib/key.ts'], 'named in the code of that file only');
+  assert.ok(!/\.trim\(|\\s/.test(code), 'no `trim` and no rule written out: the runtime is asked');
   /* extension#98: the head the runtime is asked about is the head the key goes out as, and it goes out in one place */
   assert.ok(read('lib/api.ts').includes("  call(c, 'POST', '/v1/items', isSaveResult, { bearer: c.credential, json: request, headers: { 'Idempotency-Key': idempotencyKey } });\n"));
   assert.equal(code.split("'Idempotency-Key'").length - 1, 1, 'named once there');

@@ -212,7 +212,13 @@ let chain: Promise<unknown> = Promise.resolve();
     carriage return or NUL in it, or a character above U+00FF) is given a new key at the same place and in the
     same way, so it is written before it is sent too. No request ever went out under the key it had: `fetch`
     ended before anything was sent, which was taken for no answer, and the save stayed at the head of the queue
-    with every save behind it. Nothing in this function changed for it. */
+    with every save behind it. Nothing in this function changed for it.
+    extension#103: a save whose key is nothing but tabs, blanks, line feeds and carriage returns (lib/key.ts,
+    `goesOut`: a request is made with it, and the head carries nothing of it) is given a new key at the same place
+    and in the same way too, so it is written before it is sent. It went out as a save without a key: the core
+    refused it, and the selected text of a page the core has already was never sent. With the new key the page
+    goes out, and its selected text under that key and ":selection" (lib/queue.ts, `selectionLeft`), which is
+    made from the key the page has by then. Nothing in this function changed for it either. */
 function withQueue<T>(change: (queue: PendingSave[]) => Promise<{ queue: PendingSave[]; value: T }>): Promise<T> {
   const next = chain.then(async () => {
     const { queue = [] } = await read('queue');
