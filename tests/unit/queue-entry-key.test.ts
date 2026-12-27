@@ -689,4 +689,11 @@ test('the worker gives the keys in the one place that reads the queue, to the qu
   assert.ok(queue.includes("\nimport { asCarried, carried } from './key.ts';\n"), 'the two questions, and nothing else');
   assert.equal(queue.replace(/\/\*[\s\S]*?\*\//g, '').split('key.ts').length - 1, 1, 'named once in its code: in that line');
   assert.ok(!/keyed\(|isKey\(|randomUUID|crypto/.test(queue), 'lib/queue.ts gives no key and makes none');
+  /* extension#102: and it asks them in one place, where the key of a selection is made. Without its comments the two
+     names stand four times in the file: twice in that line and twice in `keyOfSelection`, which is held letter for
+     letter above. Asked anywhere else (which entries are one, which is taken in, under which key one is sent again,
+     which is refused, which is counted as sent), a name stands a fifth time. The comments taken out are the ones
+     between a slash with a star and a star with a slash, as in the count above; none of the others in the file names
+     them, and one that did would be counted */
+  assert.equal(queue.replace(/\/\*[\s\S]*?\*\//g, '').match(/\b(?:asCarried|carried)\b/g)?.length, 4, 'the two names stand four times in its code: in that line and in `keyOfSelection`, two each');
 });
