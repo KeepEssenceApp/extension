@@ -1119,3 +1119,258 @@ test('lines that were left before, under no key, an empty key or a key that is n
     'the lines are written once, each that had no key with a UUID of its own and everything else as it was; read again, nothing more is written; "Got it" takes away the line it is pressed on and no other; with the last line the mark goes; nothing is thrown',
   );
 });
+
+/* ================================================================ extension#98: a save whose key is a text no request can be made with
+
+   The key of a save goes out as the head `Idempotency-Key`, and the browser does not make a request with every
+   text there. It takes the tabs, blanks, line feeds and carriage returns off both ends of the text; what is left
+   may hold no NUL, no line feed and no carriage return, and no character above U+00FF (the Fetch standard's
+   "header value", https://fetch.spec.whatwg.org/#header-value, and a head is bytes: one for each character).
+   With any other text `fetch` ends before anything is sent. v1.4.9 took that for "no answer, try again later":
+   the save stayed at the head of the queue and was tried again at every look, the saves behind it were never
+   sent, and nothing was said. The extension never writes such a key; it is for what is stored all the same.
+
+   A request was never made with such a key, so the core has nothing under it. The save is given a new key when
+   the queue is read, as a save without a key is (extension#93), and the queue is written before it goes out. A
+   key the browser makes a request with is left as it is, whatever the core makes of it.
+
+   The two cases are the failing controls (they are red on v1.4.9):
+
+    15  connected; saves under such keys, each of a page of its own, and a save in order behind them, in a worker
+        that is a new one, so that the `fetch` the extension calls is the browser's own. The queue is sent: each
+        reaches the core once under a key of its own, a UUID, and the core keeps each page; the save in order
+        reaches the core under the key it had; what is stored was written with the new keys, and then empty.
+    16  the same, with what the worker does noted in the order it does it: the queue is written with the new
+        keys before any save is sent.
+
+   Behind them, what the two do not show:
+
+    17  connected; saves whose key is a text a request is made with (a tab or a blank in it, a letter up to
+        U+00FF, line feeds and blanks at its ends, which the browser takes off). Nothing is written before the
+        first goes out; each goes out under the key that is stored, as the head carries it; the queue is written
+        once, empty.
+    18  this browser is asked: with each key of 15 no head, no request and no `fetch` is made and the core hears
+        nothing; with each key of 17 all three are made and the core hears the key as the head carries it. So
+        the keys of 15 and of 17 are on the two sides of where this browser draws the line. */
+
+/** Texts no request can be made with as the key: [what it is, the text] */
+const NOT_FOR_A_HEAD = [
+  ['a line feed in it', 'made-up\n98-key'],
+  ['a carriage return in it', 'made-up\r98-key'],
+  ['a carriage return and a line feed in it', 'made-up\r\n98-key'],
+  ['NUL in it', 'made-up\u000098-key'],
+  ['NUL at its start', '\u0000made-up-98-key'],
+  ['NUL at its end', 'made-up-98-key\u0000'],
+  ['the first letter above U+00FF (U+0100)', 'made-up-\u0100-98-key'],
+  ['a line separator (U+2028)', 'made-up\u202898-key'],
+  ['Chinese', '编造的-98-key'],
+  ['an emoji', 'made-up-\u{1F600}-98-key'],
+];
+/** Texts a request is made with as the key: [what it is, the text, what the head carries of it] */
+const FOR_A_HEAD = [
+  ['in order', 'made-up-98-in-order', 'made-up-98-in-order'],
+  ['a tab in it', 'made-up\t98-tab', 'made-up\t98-tab'],
+  ['a blank in it', 'made-up 98-blank', 'made-up 98-blank'],
+  ['a letter below U+0100 (U+00E9)', 'made-up-\u00e9-98', 'made-up-\u00e9-98'],
+  ['the last letter below U+0100 (U+00FF)', 'made-up-\u00ff-98', 'made-up-\u00ff-98'],
+  ['a line feed before it and after it', '\nmade-up-98-lf-around\n', 'made-up-98-lf-around'],
+  ['a carriage return, a line feed, a blank and a tab before it and after it', '\r\n \tmade-up-98-all-around\t \r\n', 'made-up-98-all-around'],
+];
+/** a page of its own for the save at place `i` of a case (made up) */
+const page98 = (which, i) => ({ kind: 'link', url: `https://example.com/made-up-98-${which}-${i}`, title: `编造的一页 98-${which}-${i}`, entry: 'toolbar' });
+/** every change of the stored queue since the last `forget`, as the keys that were stored after each */
+const keysWritten = async (name) => (await written('queue')).map((queue) => (queue ?? []).map((e) => name(e?.key ?? null)));
+/** A new worker, started while this browser is not connected (so it sends nothing as it starts), and connected
+    again: nothing a case before this one put between the extension and the browser is there any more. */
+async function inANewWorker() {
+  const connection = await notConnected();
+  try {
+    await aNewWorker();
+  } finally {
+    await connection.again();
+  }
+  await sleep(300);
+  await inWorker(() => void (globalThis.keThrown.length = 0));
+  await forget();
+}
+
+/* ---------------------------------------------------------------- 15 */
+
+test('connected, and what is stored holds saves whose key is a text no request can be made with (a line feed, a carriage return or NUL in it, or a character above U+00FF), each of a page of its own, with a save in order behind them; the worker is a new one. The queue is sent: each of them reaches the core once, under a key of its own that is a UUID, and the core keeps each page; the save in order reaches the core once under the key it had; what is stored was written with the new keys and then empty; nothing is said, no line is kept, nothing is thrown (extension#98)', T, async () => {
+  await fromTheStart();
+  await inANewWorker();
+  const bad = NOT_FOR_A_HEAD.map(([, key], i) => keyed(key, page98('not-for-a-head', i)));
+  const good = aSave(15);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    const after = await sentAndLeft([...bad, good], good, from, 0);
+    const name = namer();
+    read = {
+      ...after,
+      atCore: saves(from).map(([key, body]) => [name(key), body?.url ?? null]),
+      keptByCore: [...bad, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+      written: await keysWritten(name),
+    };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, saves whose key is a text no request can be made with, sent by a new worker, interface ${lang}: ${JSON.stringify(read)}`);
+  const keys = bad.map((_, i) => `a UUID, number ${i + 1}`);
+  assert.deepEqual(
+    read,
+    {
+      goodAtCore: 1,
+      stored: [],
+      thrown: [],
+      lines: [],
+      notified: 0,
+      mark: '',
+      atCore: [...bad.map((e, i) => [keys[i], e.request.url]), [good.key, good.request.url]],
+      keptByCore: [...bad, good].map(() => 1),
+      written: [[...bad.map((e) => e.key), good.key], [...keys, good.key], []],
+    },
+    'each save whose key no request can be made with reaches the core once under a UUID of its own, and the core keeps each page; the save behind them reaches the core under its key; what is stored was written with the new keys and then empty; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 16 */
+
+/* The note of a save that is sent (`ORDER`) reads the key as a head carries it, so with a key no request can be
+   made with it ends where the browser's own `fetch` ends, before anything is sent, and of the same thing. The case
+   before this one has no such note between the extension and the browser. */
+test('connected, and what is stored holds saves whose key is a text no request can be made with, each of a page of its own, with a save in order behind them; what the worker does is noted in the order it does it. The queue is sent: the queue is written with a key of its own for each, a UUID, before any save is sent; then each goes out under the key it got, in the order they waited in, and the save in order under the key it had; then the queue is written empty; each reaches the core once and the core keeps each page; nothing is said, no line is kept, nothing is thrown (extension#98)', T, async () => {
+  await fromTheStart();
+  const bad = NOT_FOR_A_HEAD.map(([, key], i) => keyed(key, page98('noted', i)));
+  const good = aSave(16);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    await inWorker(ORDER);
+    await inWorker(() => void (globalThis.keOrder.length = 0));
+    const after = await sentAndLeft([...bad, good], good, from, 0);
+    const name = namer();
+    const order = (await inWorker(() => globalThis.keOrder)).map(([what, keys]) => [what, Array.isArray(keys) ? keys.map(name) : name(keys)]);
+    read = {
+      ...after,
+      order,
+      atCore: saves(from).map(([key, body]) => [name(key), body?.url ?? null]),
+      keptByCore: [...bad, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+    };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, saves whose key is a text no request can be made with, sent, in the order the worker did it, interface ${lang}: ${JSON.stringify(read)}`);
+  const keys = bad.map((_, i) => `a UUID, number ${i + 1}`);
+  assert.deepEqual(
+    read,
+    {
+      goodAtCore: 1,
+      stored: [],
+      thrown: [],
+      lines: [],
+      notified: 0,
+      mark: '',
+      order: [['written', [...keys, good.key]], ...keys.map((key) => ['sent', key]), ['sent', good.key], ['written', []]],
+      atCore: [...bad.map((e, i) => [keys[i], e.request.url]), [good.key, good.request.url]],
+      keptByCore: [...bad, good].map(() => 1),
+    },
+    'the queue is written with a UUID of its own for each save whose key no request can be made with, before the first save is sent; each goes out under the key it got and the save behind them under its own; the queue is empty; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 17 */
+
+test('connected, and what is stored holds saves whose key is a text a request is made with (one in order; a tab or a blank in it; a letter up to U+00FF in it; line feeds, carriage returns, blanks and tabs at its ends, which the browser takes off), each of a page of its own, with a save in order behind them. The queue is sent: nothing is written before the first save goes out; each goes out once under the key that is stored, as the head carries it, and the core keeps each page; then the queue is written, once, empty; nothing is said, no line is kept, nothing is thrown (extension#98)', T, async () => {
+  await fromTheStart();
+  const bad = FOR_A_HEAD.map(([, key], i) => keyed(key, page98('for-a-head', i)));
+  const carried = FOR_A_HEAD.map(([, , asCarried]) => asCarried);
+  const good = aSave(17);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    await inWorker(ORDER);
+    await inWorker(() => void (globalThis.keOrder.length = 0));
+    const after = await sentAndLeft([...bad, good], good, from, 0);
+    const name = namer();
+    const order = (await inWorker(() => globalThis.keOrder)).map(([what, keys]) => [what, Array.isArray(keys) ? keys.map(name) : name(keys)]);
+    read = {
+      ...after,
+      order,
+      atCore: saves(from).map(([key, body]) => [name(key), body?.url ?? null]),
+      keptByCore: [...bad, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+      written: await keysWritten(name),
+    };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, saves whose key is a text a request is made with, sent, interface ${lang}: ${JSON.stringify(read)}`);
+  assert.deepEqual(
+    read,
+    {
+      goodAtCore: 1,
+      stored: [],
+      thrown: [],
+      lines: [],
+      notified: 0,
+      mark: '',
+      order: [...carried.map((key) => ['sent', key]), ['sent', good.key], ['written', []]],
+      atCore: [...bad.map((e, i) => [carried[i], e.request.url]), [good.key, good.request.url]],
+      keptByCore: [...bad, good].map(() => 1),
+      written: [[...bad.map((e) => e.key), good.key], []],
+    },
+    'a key a request is made with is the key it was: nothing is written before the first save goes out, each goes out under the key that is stored as the head carries it, and the queue is written once, empty; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 18 */
+
+test('this browser is asked, in a worker that is a new one, what it does with each of those keys as the head `Idempotency-Key`. With each key of the first kind no head and no request is made, `fetch` ends before anything is sent, and the core hears nothing; with each key of the second kind a head and a request are made, `fetch` is answered, and the core hears the key as the head carries it (extension#98)', T, async () => {
+  await fromTheStart();
+  await inANewWorker();
+  /** for each key: is a head made with it, is a request made with it, is `fetch` answered */
+  const ask = (keys) =>
+    inWorker(
+      async ([address, all]) => {
+        const made = (step) => {
+          try {
+            step();
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        const out = [];
+        for (const key of all) {
+          const head = made(() => new Headers([['Idempotency-Key', key]]));
+          const request = made(() => new Request(address, { method: 'POST', headers: { 'Idempotency-Key': key } }));
+          const answered = await Promise.resolve()
+            .then(() => fetch(address, { method: 'POST', headers: { 'Idempotency-Key': key, 'Content-Type': 'application/json' }, body: '{}' }))
+            .then(() => true, () => false);
+          out.push([head, request, answered]);
+        }
+        return out;
+      },
+      [`${backend.url}/v1/items`, keys],
+    );
+  let from = backend.fake.state.requests.length;
+  const notForAHead = await ask(NOT_FOR_A_HEAD.map(([, key]) => key));
+  await sleep(300);
+  const heardOfThem = saves(from).map(([key]) => key);
+  from = backend.fake.state.requests.length;
+  const forAHead = await ask(FOR_A_HEAD.map(([, key]) => key));
+  await sleep(300);
+  const heardOfThose = saves(from).map(([key]) => key);
+  const read = { notForAHead, heardOfThem, forAHead, heardOfThose };
+  console.log(`# found, this browser asked about the keys, ${context.browser()?.version() ?? ''}: ${JSON.stringify(read)}`);
+  assert.deepEqual(
+    read,
+    {
+      notForAHead: NOT_FOR_A_HEAD.map(() => [false, false, false]),
+      heardOfThem: [],
+      forAHead: FOR_A_HEAD.map(() => [true, true, true]),
+      heardOfThose: FOR_A_HEAD.map(([, , asCarried]) => asCarried),
+    },
+    'with a key of the first kind this browser makes no head and no request, `fetch` ends before anything is sent and the core hears nothing; with a key of the second kind it makes all three and the core hears the key as the head carries it',
+  );
+});
