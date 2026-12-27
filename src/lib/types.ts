@@ -72,7 +72,9 @@ export interface PreparedImage {
 }
 
 /** One save as the user triggered it. `key` is the Idempotency-Key and never changes on a retry.
-    extension#81: the address in `request` is without its `user:password@` part (lib/address.ts). */
+    extension#81: the address in `request` is without its `user:password@` part (lib/address.ts).
+    extension#93: a save that is stored without a key, with an empty one, or with one that is not a text, is given
+    one when the queue is read, and has it from then on (lib/key.ts). */
 export interface PendingSave {
   key: string;
   request: SaveRequest;
@@ -92,7 +94,9 @@ export interface PendingSave {
     extension#69: a save that has neither a title nor a web address keeps a line too, of its key and when it ended
     only.
     extension#73: the address is kept without its `user:password@` part, and a line is kept seven days at the most,
-    counted from `at` (lib/notsaved.ts). */
+    counted from `at` (lib/notsaved.ts).
+    extension#93: a line that is stored without a key, with an empty one, or with one that is not a text, is given
+    one when the worker reads the lines (lib/key.ts). */
 export interface NotSaved {
   key: string;
   title?: string;

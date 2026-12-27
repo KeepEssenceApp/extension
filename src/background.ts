@@ -28,6 +28,7 @@ import * as api from './lib/api.ts';
 import { imageFrames } from './lib/frames.ts';
 import { bytesOf, prepareImage } from './lib/image.ts';
 import { imageAsLink, menuTarget, MENUS, nameOf, pageProblem, pageRequest, type Entry, type MenuInfo, type NoSave } from './lib/items.ts';
+import { keyed } from './lib/key.ts';
 import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
 import { keptAt, lineOf, withLine, withoutLine } from './lib/notsaved.ts';
 import { enqueue, flush, onDirect, replay, selectionLeft, type Answer, type Ended, type Refusal } from './lib/queue.ts';
@@ -189,17 +190,33 @@ async function send(conn: api.Conn, entry: PendingSave): Promise<Sent> {
 
 /* ---------------------------------------------------------------- the queue */
 
+/** extension#93. A new key for a save that waits, or a line that is kept, without one (lib/key.ts): made as the
+    key of a save that is pressed is made (`newSave`). */
+const newKey = (): string => crypto.randomUUID();
+
 let chain: Promise<unknown> = Promise.resolve();
 /** One change to the stored queue at a time.
     extension#81: whenever the queue is read here it is read as it is to wait (lib/address.ts, `bareQueue`): a save
     that was queued with a `user:password@` part in its address, by a version before that was taken out, is without
     it. What is written is that, so the part goes out of what is stored too, and it is gone before the save is sent
-    again. Nothing is written when no save had it. */
+    again. Nothing is written when no save had it.
+    extension#93: and every save in it has a key (lib/key.ts, `keyed`): one that has none, an empty one, or one
+    that is not a text, is given a new one, as a save that is pressed is given its key. When a key was given, the
+    queue is written at once, before `change` is handed it, so before any save is sent: the key is in what is
+    stored before a save goes out under it, and the save has that one key the next time it is read. That one
+    write holds everything the read changed (the part taken out of an address, an entry that is not a save left
+    out, the keys). A write that fails ends the change there: `change` is not called, nothing is sent, and the
+    next read gives the save another key, which is the first it goes out under. What `change` hands back is
+    written after it, as before, when it is another list than the one that is stored by then. */
 function withQueue<T>(change: (queue: PendingSave[]) => Promise<{ queue: PendingSave[]; value: T }>): Promise<T> {
   const next = chain.then(async () => {
     const { queue = [] } = await read('queue');
-    const out = await change(bareQueue(queue));
-    if (out.queue !== queue) await write({ queue: out.queue });
+    const bared = bareQueue(queue);
+    const waiting = keyed(bared, newKey);
+    const given = waiting !== bared;
+    if (given) await write({ queue: waiting });
+    const out = await change(waiting);
+    if (out.queue !== (given ? waiting : queue)) await write({ queue: out.queue });
     return out.value;
   });
   chain = next.catch(() => {});
@@ -245,11 +262,15 @@ let lines: Promise<unknown> = Promise.resolve();
     extension#73: whenever the lines are read here they are read as they are to be kept now (lib/notsaved.ts,
     `keptAt`): without the lines that have been there seven days, and without the `user:password@` part of an
     address that was kept with one. What is written is that, so every change of the lines takes those out of what
-    is stored too: a line added, a line taken away with "Got it", and `tidy`, which changes nothing else. */
+    is stored too: a line added, a line taken away with "Got it", and `tidy`, which changes nothing else.
+    extension#93: and every line has a key (lib/key.ts, `keyed`): a line that was kept under none, under an empty
+    one, or under one that is not a text (by a version that kept the line of a save as it found it) is given a new
+    one, each its own. It is written with the rest, so the options page, which shows what is stored, has it on the
+    line, and "Got it" on that line takes that line away and no other. */
 function withLines(change: (lines: NotSaved[]) => NotSaved[]): Promise<void> {
   const next = lines.then(async () => {
     const { notSaved = [] } = await read('notSaved');
-    const out = change(keptAt(notSaved, Date.now()));
+    const out = change(keyed(keptAt(notSaved, Date.now()), newKey));
     if (out !== notSaved) await write({ notSaved: out });
   });
   lines = next.catch(() => {});

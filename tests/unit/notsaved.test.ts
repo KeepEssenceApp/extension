@@ -612,7 +612,8 @@ test('the worker: whenever it reads the lines it reads them as they are to be ke
   const background = read('background.ts');
   /* one place reads the lines for a change, and it reads them through the library with the worker's clock */
   const withLines = background.slice(background.indexOf('function withLines('), background.indexOf('const tidy = '));
-  assert.ok(withLines.includes("    const { notSaved = [] } = await read('notSaved');\n    const out = change(keptAt(notSaved, Date.now()));\n    if (out !== notSaved) await write({ notSaved: out });\n"), 'read as they are to be kept now; written when that is not what is stored');
+  /* extension#93: and each with a key (lib/key.ts, `keyed`, of the lines as they are to be kept now; tests/unit/queue-entry-key.test.ts) */
+  assert.ok(withLines.includes("    const { notSaved = [] } = await read('notSaved');\n    const out = change(keyed(keptAt(notSaved, Date.now()), newKey));\n    if (out !== notSaved) await write({ notSaved: out });\n"), 'read as they are to be kept now; written when that is not what is stored');
   assert.equal(background.split('keptAt(').length - 1, 1, 'in that one place');
   /* taking them out changes nothing else, and is all that is done */
   assert.ok(background.includes('\nconst tidy = (): Promise<void> => withLines((kept) => kept).catch(() => {});\n'));
