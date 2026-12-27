@@ -60,9 +60,27 @@ jobs:
   # are not run on a person's desk, so this runner is where they run.
   # The one case that needs the deployed core ("online: ...") skips itself: KE_ONLINE is not set
   # here, and no credential of any account is given to this workflow.
-  browser:
+  #
+  # extension#88: the case files run in parts, side by side, each part on a runner of its own. As one
+  # job they took 12 min 51 s (main at db67de2: 21 files, 160 cases), with a limit of 20 minutes.
+  # Which file is in which part is worked out by dev/e2e-parts.mjs (the files sorted by name, by their
+  # place in the list): it is not written down here, so a case file that is added is run without
+  # anybody listing it. Within a part the files still run one after another (--test-concurrency=1):
+  # the cases are not written to run beside each other on one machine.
+  # To change the number of parts, change the list `part:` and nothing else. It must be 1, 2, ... n:
+  # the number of parts is `strategy.job-total`, how many entries the list has.
+  # The check that must pass is the job `browser` below, not these.
+  browser-part:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Worked out from the log of that run on main: the cases of the longest of five parts take about
+    # 3 min 20 s, and what comes before the cases (checkout, npm ci, Chromium) about 25 s. Ten minutes
+    # is more than twice that, and a part that hangs is stopped after ten minutes, not twenty.
+    timeout-minutes: 10
+    strategy:
+      # A part that fails does not stop the others: a run shows every case that is red, as the one job did.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -74,12 +92,77 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
       - name: Playwright's own Chromium
         run: npx playwright install --with-deps chromium
+      - name: the case files of this part
+        run: |
+          set -o pipefail
+          node dev/e2e-parts.mjs ${{ matrix.part }} ${{ strategy.job-total }} | tee e2e-files.txt
+      # What `npm run test:e2e` does, with the files of this part in the place of all of them
+      # (tests/unit/e2e-parts.test.ts holds the two together).
       - name: browser cases
         run: |
           set -o pipefail
-          npm run test:e2e 2>&1 | tee e2e.log
+          mapfile -t files < e2e-files.txt
+          test "${#files[@]}" -gt 0
+          node build.mjs
+          node build.mjs --test
+          node --test --test-concurrency=1 "${files[@]}" 2>&1 | tee e2e.log
+      # Which files this part ran and what came of them, for the job `browser`. Also when a case was red.
+      # (`overwrite`: when a part is run again in the same run, its new files take the place of the old.)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-part-${{ matrix.part }}
+          path: |
+            e2e-files.txt
+            e2e.log
+          overwrite: true
+
+  # The check that must pass before a pull request is merged: `browser` is the name the rules of `main`
+  # ask for, and was the name of the one job that ran all the cases. It runs after the parts, whatever
+  # came of them. `if: always()` is what makes it so: without it GitHub skips this job when a part did
+  # not pass, and a job that is skipped does not hold a pull request back. It is red unless
+  #   - every part passed (a part that failed, was cancelled, ran out of time or was skipped makes it red),
+  #   - every case file of the checkout was run by exactly one part, and
+  #   - the three notification cases ran and passed, in whichever part they are.
+  browser:
+    needs: browser-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every part passed
+        env:
+          PARTS: ${{ needs.browser-part.result }}
+        run: |
+          echo "the parts of the browser cases: $PARTS"
+          if [ "$PARTS" != success ]; then
+            echo "::error::the parts of the browser cases did not all pass: $PARTS"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-part-*
+          path: parts
+      # The case files are listed here by the shell, not by the script that dealt them out, and compared
+      # with what the parts say they ran: a file that no part ran, or that two ran, is not "nothing red".
+      - name: every case file ran in exactly one part
+        run: |
+          export LC_ALL=C
+          ls tests/e2e/*.test.mjs | sort > all.txt
+          cat parts/browser-part-*/e2e-files.txt | sort > ran.txt
+          echo "case files in the checkout: $(wc -l < all.txt); case files the parts ran: $(wc -l < ran.txt), in $(ls -d parts/browser-part-* | wc -l) parts"
+          left=$(comm -23 all.txt ran.txt)
+          twice=$(uniq -d ran.txt)
+          other=$(comm -13 all.txt <(uniq ran.txt))
+          if [ -n "$left" ]; then echo "::error::in no part: $(echo $left)"; fi
+          if [ -n "$twice" ]; then echo "::error::in more than one part: $(echo $twice)"; fi
+          if [ -n "$other" ]; then echo "::error::run by a part, but not a case file of the checkout: $(echo $other)"; fi
+          if [ -n "$left$twice$other" ] || [ ! -s all.txt ]; then exit 1; fi
+          echo "every case file ran in exactly one part"
       # The run must really have held the three notification cases, and they must have passed:
       # a case that is left out is not listed at all, so "nothing red" would not show it.
+      # They are looked for in the logs of all the parts: in no part's log means red.
       # (A name is looked for as far as it has no "#": the TAP reporter writes that sign as "\#".)
       - name: the three notification cases ran and passed
         run: |
@@ -88,11 +171,14 @@ jobs:
             'E3 the core still works on the same key at the sixth 409 in a row: the save is given up, not dropped quietly; a badge on the button and a system notification say that it was not saved' \
             "packaged build: the browser's own page is not saved; a badge says so"
           do
-            if grep -E "^[[:space:]]*(ok [0-9]+ - |✔ )" e2e.log | grep -v -E '# (SKIP|TODO)' | grep -F -q -- "$name"; then
+            if cat parts/browser-part-*/e2e.log | grep -E "^[[:space:]]*(ok [0-9]+ - |✔ )" | grep -v -E '# (SKIP|TODO)' | grep -F -q -- "$name"; then
               echo "ran and passed: $name"
             else
               echo "::error::did not run and pass: $name"
               exit 1
             fi
           done
-          grep -E '^(# |ℹ )(tests|pass|fail|cancelled|skipped|todo|duration_ms) ' e2e.log | tee -a "$GITHUB_STEP_SUMMARY"
+          for log in parts/browser-part-*/e2e.log; do
+            echo "$(basename "$(dirname "$log")"): $(grep -E '^# (tests|pass|fail|cancelled|skipped|todo|duration_ms) ' "$log" | sed 's/^# //' | paste -sd, - | sed 's/,/, /g')"
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+          cat parts/browser-part-*/e2e.log | awk '/^# (tests|pass|fail|cancelled|skipped|todo) [0-9]+$/ { n[$2] += $3 } END { printf "all parts: tests %d, pass %d, fail %d, cancelled %d, skipped %d, todo %d\n", n["tests"], n["pass"], n["fail"], n["cancelled"], n["skipped"], n["todo"] }' | tee -a "$GITHUB_STEP_SUMMARY"
