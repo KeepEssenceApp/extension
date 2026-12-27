@@ -7,8 +7,17 @@ export const QUEUE_MAX_ITEMS = 100;
 /** chrome.storage.local holds about 10 MB; leave room for the rest. */
 export const QUEUE_MAX_CHARS = 6 * 1024 * 1024;
 
+/** How many characters `x` is when it is a text; 0 when it is anything else. */
+const chars = (x: unknown): number => (typeof x === 'string' ? x.length : 0);
+
+/** About how much room a save takes in what is stored: the characters of its text, its address, its title and its
+    picture, and 200 for the rest.
+    extension#87: a part that is not a text counts nothing, whatever it is, and nothing is thrown over it. An entry
+    whose picture is not a picture (a record without `base64`, a text, true) made this throw, and a save that was
+    pressed while such an entry waited could not be put in the queue. The extension never queues such an entry. */
 export function sizeOf(e: PendingSave): number {
-  return (e.request.text?.length ?? 0) + (e.request.url?.length ?? 0) + (e.request.title?.length ?? 0) + (e.image?.base64.length ?? 0) + 200;
+  const image = e.image as { base64?: unknown } | null | undefined;
+  return chars(e.request.text) + chars(e.request.url) + chars(e.request.title) + chars(image?.base64) + 200;
 }
 
 /** Adds one save. The same key twice is one save. `ok: false` means there is no room. */

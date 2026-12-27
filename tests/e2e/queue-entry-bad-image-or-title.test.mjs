@@ -355,3 +355,284 @@ test('connected, and what is stored holds an entry whose title is not a text (a 
     'the save reaches the core once and the queue is empty; each of the two the core refused is said to be not saved, once, and has its line; nothing is thrown',
   );
 });
+
+/* ================================================================ the cases after the controls
+
+     4  connected; every kind of picture that is not a picture, each an entry of one queue, and a save behind them.
+        The queue is sent: the save reaches the core once and the queue is empty; every entry is said to be not
+        saved, once, in its order, and has its line; no bytes are uploaded. The ones whose upload the core is
+        asked for as the entry has it are refused by the core, with the core's words; the ones whose bytes cannot
+        be made are ended here, with the words for a picture that cannot be read.
+     5  not connected; every kind waits. When the browser starts, when the extension is updated and when the queue
+        is looked at, nothing is written and each entry is the record it was (none is dropped). The button is
+        pressed: the pressed save waits behind them all.
+     6  connected; every kind of title that is not a text, and a save behind them. The core refuses each: each has
+        its line, without a title, and is said to be not saved; the options page shows the address of each up to
+        its "?" as a link, and its words for an item with no title where there is no web address.
+     7  the core still works on the key at the sixth 409 in a row and the title is not a text: the save is given up
+        and named by the host of its address, or by the sentence without a name; each has its line.
+     8  a picture that is in order, queued, is sent as before: its bytes are uploaded and it is saved. */
+import { createHash } from 'node:crypto';
+import { contract } from './helpers.mjs';
+
+/** the contract's sentence for a save that was not saved, with its reason */
+const notSavedSays = (reason) => contract['x-shared-rules'].save_messages.failed[lang].replace('{reason}', reason);
+/** the fake core's sentence for a request it cannot take as it is (400 `bad_request`) */
+const MALFORMED = () => ({ zh: '请求不对。', en: 'The request is malformed.' })[lang];
+/** how often this worker wrote `name` since its writes are counted (`COUNT`) */
+const sets = (name) => inWorker((n) => globalThis.keSets.filter((k) => k === n).length, name);
+/** the browser's own events, raised in the worker that is there: the browser is not started again and no extension
+    is installed over another */
+const theBrowserStarts = () => inWorker(() => void chrome.runtime.onStartup.dispatch());
+const theExtensionIsUpdated = () => inWorker(() => void chrome.runtime.onInstalled.dispatch({ reason: 'update', previousVersion: '1.4.7' }));
+/** what the core was asked about pictures and saves, from the request numbered `from` on: "METHOD path", an asset's
+    own name left out */
+const asked = (from) => heard(from).map(([method, path]) => `${method} ${path.replace(/asset_[0-9a-f]+/, 'ID')}`).filter((line) => /\/v1\/assets|\/upload\/|\/v1\/items/.test(line));
+/** the queue is put into what is stored and sent by the worker that is there; `ends` sentences are waited for */
+async function sent(queue, good, from, ends) {
+  await inWorker(() => {}); // awake, and what it would say and what it throws are noted, before anything is there to be sent
+  await seed({ queue });
+  await wake();
+  await until('the save in order at the core', () => atCore(from, good.key) > 0, 15000).catch(() => {});
+  await until('what is said', async () => (await wouldNotify()).length >= ends, 15000).catch(() => {});
+  await sleep(500);
+  return left(from, good);
+}
+/** the rest of a picture as a picture has it, around what the case puts as its `base64` */
+const around = (base64) => ({ base64, sha256: SHA, bytes: 12, content_type: 'image/webp' });
+/** Every kind of picture that is not a picture: [what it is, what stands as `image`, who ends the save: the core,
+    which refuses what it is asked, or the worker here, which cannot make the bytes]. The same kinds as
+    tests/unit/bad-image-or-title.test.ts. */
+const NOT_PICTURES = [
+  ['a record with nothing in it', {}, 'core'],
+  ['a text', 'made-up', 'core'],
+  ['an empty text', '', 'core'],
+  ['true', true, 'core'],
+  ['false', false, 'core'],
+  ['a number', 5, 'core'],
+  ['zero', 0, 'core'],
+  ['a list', [], 'core'],
+  ['a list that holds a picture', [around('AAAA')], 'core'],
+  ['a picture without base64', { sha256: SHA, bytes: 12, content_type: 'image/webp' }, 'here'],
+  ['its base64 is null', around(null), 'here'],
+  ['its base64 is a number', around(5), 'here'],
+  ['its base64 is true', around(true), 'here'],
+  ['its base64 is a record', around({}), 'here'],
+  ['its base64 is a list', around(['AAAA']), 'here'],
+  ['its base64 cannot be decoded', around('***'), 'here'],
+  ['its base64 is cut off', around('AAAAA'), 'here'],
+];
+/** Every kind of title that is not a text: [what it is, what stands as `title`]. */
+const NOT_TITLES = [
+  ['a number', 2024],
+  ['zero', 0],
+  ['true', true],
+  ['false', false],
+  ['a record', { text: '编造的标题' }],
+  ['a list', []],
+  ['a list of texts', ['编造的', '标题']],
+];
+/** a line as it is kept, without its time */
+const timeless = (lines) => lines.map(({ at: _, ...rest }) => rest);
+
+/* ---------------------------------------------------------------- 4 */
+
+test('connected, and every kind of picture that is not a picture is in what is stored, each an entry of its own, with a save behind them. The queue is sent: the save reaches the core once and the queue is empty; each entry is said to be not saved, once, in its order, and has its line; the core`s words where the core refused it, the words for a picture that cannot be read where its bytes cannot be made; no bytes are uploaded; nothing is thrown', T, async () => {
+  await fromTheStart();
+  const bad = NOT_PICTURES.map(([, image], i) => aPicture(10 + i, image));
+  const good = aSave(4);
+  const from = backend.fake.state.requests.length;
+  let read, sentences, lines, requests;
+  try {
+    read = await sent([...bad, good], good, from, bad.length);
+    sentences = await wouldNotify();
+    lines = timeless(await kept());
+    requests = asked(from);
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  const here = notSavedSays(await word('why_image'));
+  const core = notSavedSays(MALFORMED());
+  console.log(`# found, every kind of picture that is not a picture, sent, interface ${lang}: ${JSON.stringify({ ...read, lines: read.lines.length, sentences: [...new Set(sentences)], requests: requests.reduce((n, line) => ({ ...n, [line]: (n[line] ?? 0) + 1 }), {}) })}`);
+  assert.deepEqual(read, { goodAtCore: 1, stored: [], thrown: [], lines: bad.map((e) => e.key), notified: bad.length, mark: '!' }, 'the save reaches the core once and the queue is empty; each entry has its line and is said once; nothing is thrown');
+  assert.deepEqual(sentences, NOT_PICTURES.map(([, , who]) => (who === 'here' ? here : core)), 'each in its order: the core`s words where the core refused it, the words for a picture that cannot be read where the bytes cannot be made');
+  assert.deepEqual(lines, bad.map((e) => ({ key: e.key, title: e.request.title, url: e.request.url })), 'each line holds the title and the address of its save');
+  assert.equal(requests.filter((line) => line.startsWith('PUT ')).length, 0, 'no bytes were uploaded');
+  assert.equal(requests.filter((line) => line === 'POST /v1/assets').length, NOT_PICTURES.filter(([, image]) => image).length, 'an upload was asked for every picture that is something, as the entry has it');
+  assert.equal(requests.filter((line) => line === 'POST /v1/items').length, 1 + NOT_PICTURES.filter(([, image]) => !image).length, 'the save in order, and the entries whose picture is nothing: their request went out without a picture and the core refused it');
+});
+
+/* ---------------------------------------------------------------- 5 */
+
+test('not connected, and every kind of picture that is not a picture waits in the queue. When the browser starts, when the extension is updated and when the queue is looked at, the worker writes nothing and each entry is the record it was: none is dropped. The button is pressed on a page: the pressed save waits behind them all, and the page says that it waits to be connected; nothing is sent, nothing is thrown, nothing is said', T, async () => {
+  await fromTheStart();
+  site = await startSite();
+  const address = `${site.url}/pressed-while-they-wait-87`;
+  const queue = NOT_PICTURES.map(([, image], i) => aPicture(30 + i, image));
+  const from = backend.fake.state.requests.length;
+  const connection = await notConnected();
+  const page = await context.newPage();
+  let quiet, pressed;
+  try {
+    await inWorker(() => {});
+    await seed({ queue });
+    await sleep(300);
+    await forget();
+    const before = await sets('queue');
+    await theBrowserStarts();
+    await theExtensionIsUpdated();
+    await wake();
+    await sleep(800);
+    quiet = { writes: (await sets('queue')) - before, changes: await written('queue'), stored: await stored('queue') };
+    await page.goto(address);
+    await page.bringToFront();
+    const tabId = await until('the active tab', () => inWorker(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id));
+    await inWorker((t) => void globalThis.keTest.toolbar(t), tabId);
+    await until('the pressed save to wait', async () => ((await stored('queue')) ?? []).length > queue.length, 8000).catch(() => {});
+    await sleep(300);
+    const now = (await stored('queue')) ?? [];
+    const sentence = await page.locator('#keepessence-toast .text').textContent({ timeout: 5000 }).catch(() => null);
+    pressed = { waiting: now.slice(0, queue.length), behind: now.slice(queue.length).map((e) => e?.request?.url ?? null), sentence, sent: saves(from), thrown: await thrown(), ...(await said()) };
+  } finally {
+    await quietly(() => page.close());
+    await closeOptions(); // a press while not connected opens the options page
+    await connection.again();
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+    await quietly(() => site?.close());
+    site = null;
+  }
+  console.log(`# found, every kind of picture that is not a picture waits, not connected, interface ${lang}: ${JSON.stringify({ quiet: { ...quiet, stored: quiet.stored?.length }, pressed: { ...pressed, waiting: pressed.waiting.length } })}`);
+  assert.deepEqual(quiet, { writes: 0, changes: [], stored: queue }, 'nothing is written, and each entry is the record it was');
+  assert.deepEqual(pressed, { waiting: queue, behind: [address], sentence: await word('not_connected'), sent: [], thrown: [], ...NOTHING_SAID }, 'the pressed save waits behind them all; the page says that it waits to be connected; nothing is sent, thrown or said');
+});
+
+/* ---------------------------------------------------------------- 6 */
+
+test('connected, and what is stored holds an entry for every kind of title that is not a text, one more that has no web address, and a save behind them. The queue is sent and the core refuses each of them: each has its line, without a title, and is said to be not saved, once, in its order; the save reaches the core once; the options page shows each address up to its "?" as a link to the whole address, and its words for an item with no title where there is no web address; nothing is thrown, in the worker or on the page', T, async () => {
+  await fromTheStart();
+  const withAddress = NOT_TITLES.map(([, title], i) => ({ key: `made-up-87-title-${i}`, request: { kind: 'link', url: `https://example.com/made-up-87-title-${i}?step=2#part-3`, title, entry: 'toolbar' }, at: Date.now() - 2 * HOUR }));
+  const without = { key: 'made-up-87-title-no-address', request: { kind: 'text', text: '编造的一段选中的字', title: 2024, entry: 'context-menu' }, at: Date.now() - 2 * HOUR };
+  const bad = [...withAddress, without];
+  const good = aSave(6);
+  const from = backend.fake.state.requests.length;
+  const pageThrew = [];
+  let read, sentences, lines, shown;
+  try {
+    read = await sent([...bad, good], good, from, bad.length);
+    sentences = await wouldNotify();
+    lines = timeless(await kept());
+    options = await context.newPage();
+    await options.addInitScript(() => {
+      window.keThrown = [];
+      window.addEventListener('unhandledrejection', (e) => void window.keThrown.push(String(e.reason)));
+      window.addEventListener('error', (e) => void window.keThrown.push(String(e.error ?? e.message)));
+    });
+    options.on('pageerror', (e) => void pageThrew.push(String(e)));
+    await options.goto(OPTIONS());
+    await options.waitForLoadState();
+    await until('the lines on the page', async () => (await options.locator('#not-saved-list li').count()) >= bad.length, 10000).catch(() => {});
+    shown = {
+      head: ((await options.locator('#not-saved-line').textContent()) ?? '').trim(),
+      next: ((await options.locator('#not-saved-next').textContent()) ?? '').trim(),
+      rows: await options.locator('#not-saved-list li').evaluateAll((rows) => rows.map((row) => [row.firstElementChild.tagName, row.firstElementChild.textContent, row.firstElementChild.getAttribute('href')])),
+      thrown: [...(await options.evaluate(() => window.keThrown)), ...pageThrew],
+    };
+  } finally {
+    await closeOptions();
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, every kind of title that is not a text, refused by the core, interface ${lang}: ${JSON.stringify({ ...read, sentences: [...new Set(sentences)], lines, shown })}`);
+  assert.deepEqual(read, { goodAtCore: 1, stored: [], thrown: [], lines: bad.map((e) => e.key), notified: bad.length, mark: '!' }, 'the save reaches the core once and the queue is empty; each refused entry has its line and is said once; nothing is thrown');
+  assert.deepEqual(sentences, bad.map(() => notSavedSays(MALFORMED())), 'each is said to be not saved, with what the core said');
+  assert.deepEqual(lines, [...withAddress.map((e) => ({ key: e.key, url: e.request.url })), { key: without.key }], 'each line holds the key and the address, and no title');
+  assert.deepEqual(
+    shown,
+    {
+      head: await word('opt_not_saved', String(bad.length)),
+      next: await word('opt_not_saved_next'),
+      rows: [...withAddress.map((e) => ['A', e.request.url.replace(/\?.*$/, ''), e.request.url]), ['SPAN', await word('opt_not_saved_untitled'), null]],
+      thrown: [],
+    },
+    'the page shows each address up to its "?" as a link to the whole address, and its words for an item with no title where there is no web address; nothing is thrown on the page',
+  );
+});
+
+/* ---------------------------------------------------------------- 7 */
+
+test('the core still works on the key at the sixth 409 in a row, and the title of the save is not a text: the save is given up, has its line without a title, and is named in what is said by the host of its address; one that has no address either is said with the sentence that names nothing; the save behind them waits its two minutes; nothing is thrown', T, async () => {
+  await fromTheStart();
+  const now = Date.now();
+  const fifth = { busy: { times: 5, until: now - 1000 }, reached: true };
+  const held = { key: 'made-up-87-held-title-is-a-number', request: { kind: 'link', url: 'https://example.com/made-up-87-held?x=1', title: 2024, entry: 'toolbar' }, at: now - 2 * HOUR, ...fifth };
+  const heldToo = { key: 'made-up-87-held-no-address', request: { kind: 'text', text: '编造的一段选中的字', title: true, entry: 'context-menu' }, at: now - 2 * HOUR, ...fifth };
+  const good = aSave(7);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    backend.fake.state.stillWorking = true;
+    await inWorker(() => {});
+    await seed({ queue: [held, heldToo, good] });
+    await wake();
+    await until('what is said', async () => (await wouldNotify()).length >= 2, 15000).catch(() => {});
+    await sleep(500);
+    read = {
+      stored: ((await stored('queue')) ?? []).map((e) => [e.key, e.busy?.times ?? null, e.reached ?? null]),
+      lines: timeless(await kept()),
+      sentences: await wouldNotify(),
+      thrown: await thrown(),
+      mark: await mark(),
+      atCore: [held, heldToo, good].map((e) => atCore(from, e.key)),
+    };
+  } finally {
+    backend.fake.state.stillWorking = false;
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, given up at the sixth 409 with a title that is not a text, interface ${lang}: ${JSON.stringify(read)}`);
+  assert.deepEqual(
+    read,
+    {
+      stored: [[good.key, 1, true]],
+      lines: [{ key: held.key, url: held.request.url }, { key: heldToo.key }],
+      sentences: [await word('gave_up_busy', 'example.com'), await word('gave_up_busy_unnamed')],
+      thrown: [],
+      mark: '!',
+      atCore: [1, 1, 1],
+    },
+    'each given up with its line, without a title; named by the host of its address, or not named; the save behind them waits; nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 8 */
+
+test('a picture that is in order, queued, is sent as before: the upload is asked for, its bytes are uploaded as they were made, the upload is completed and the picture is saved; the save behind it reaches the core; the queue is empty; nothing is said and nothing is thrown', T, async () => {
+  await fromTheStart();
+  /* a picture as the extension prepares one: a WebP this browser made, with the number of its bytes and their sum */
+  const base64 = await aside.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 8;
+    canvas.height = 8;
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#1e6ac8';
+    g.fillRect(0, 0, 8, 8);
+    const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/webp', 1));
+    return btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+  });
+  const data = Buffer.from(base64, 'base64');
+  const entry = aPicture(8, { base64, sha256: createHash('sha256').update(data).digest('hex'), bytes: data.length, content_type: 'image/webp' });
+  const good = aSave(8);
+  const from = backend.fake.state.requests.length;
+  let read, requests, held;
+  try {
+    read = await sent([entry, good], good, from, 0);
+    requests = asked(from);
+    const item = backend.fake.state.items.find((i) => i.request.url === entry.request.url);
+    const asset = item ? backend.fake.state.assets.get(item.request.asset_id) : null;
+    held = { saved: !!item, kind: item?.request.kind ?? null, stored: asset?.stored ?? null, sameBytes: asset?.data ? Buffer.compare(asset.data, data) === 0 : null };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, a picture that is in order, sent, interface ${lang}: ${JSON.stringify({ ...read, requests, held, bytes: data.length })}`);
+  assert.deepEqual(read, { goodAtCore: 1, stored: [], thrown: [], lines: [], notified: 0, mark: '' }, 'both are sent and the queue is empty; nothing is said and nothing is thrown');
+  assert.deepEqual(requests, ['POST /v1/assets', 'PUT /upload/ID', 'POST /v1/assets/ID/complete', 'POST /v1/items', 'POST /v1/items'], 'the upload is asked for, the bytes are uploaded, the upload is completed, the picture is saved; then the save behind it');
+  assert.deepEqual(held, { saved: true, kind: 'image', stored: true, sameBytes: true }, 'the core holds the picture, and its bytes are the bytes it was made of');
+});
