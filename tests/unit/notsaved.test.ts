@@ -148,8 +148,10 @@ test('the options page: the lines stand in a card of their own above the connect
   assert.ok(options.includes("chrome.runtime.sendMessage({ type: 'ke-seen', key: line.key })"));
   assert.ok(!/write\(\{[^}]*notSaved/.test(options), 'the page never writes the lines itself');
   /* extension#80: when the lines alone changed, the page follows them with the lines alone (`look`). Before, with all
-     that it does when it is opened: the names were one condition, `|| 'notSaved' in changes)) void init();` */
-  assert.ok(options.includes("\n  if ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes) void init();\n  else if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);\n"), 'the page follows the stored lines: when they alone changed, with the lines alone (extension#80)');
+     that it does when it is opened: the names were one condition, `|| 'notSaved' in changes)) void init();`
+     extension#83: the queue is no longer among the names that call `init` (before: `|| 'queue' in changes ||`), and
+     the lines are asked about in a block beside the queue (before: `else if ('notSaved' in changes) look(`) */
+  assert.ok(options.includes("\n  if ('credential' in changes || 'device' in changes || 'server' in changes) void init();\n  else {\n    if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);\n"), 'the page follows the stored lines: when the connection and the address did not change, with the lines alone (extension#80, extension#83)');
   assert.ok(options.includes("const stored = await read('credential', 'device', 'deviceName', 'queue', 'notSaved');"));
   /* no words of the page's own about a line and no label; a button is described by its own line's text, and the
      list is named by its head. extension#71: there is now one thing to hover, the browser's own tooltip of a line
@@ -696,9 +698,10 @@ test('the options page shown again looks at the lines and at nothing else: its l
   assert.equal(look.split('notSaved(').length - 1, 1, 'and it is called there');
   assert.ok(!/\bread\(|\bwrite\(|\bremove\(|storage/.test(look), 'the function is handed the lines: it reads nothing from what is stored and writes nothing');
 
-  /* `init` is still what the page does when it is opened and when the connection, the queue or the address changes
-     in what is stored; it is called by name in these places and no other: the leave for the address was given, the
-     address was saved (twice: the same one, a new one), one of those changed in what is stored, the page is opened */
+  /* `init` is still what the page does when it is opened and when the connection or the address changes in what is
+     stored (extension#83: not any more when the queue does); it is called by name in these places and no other: the
+     leave for the address was given, the address was saved (twice: the same one, a new one), one of those changed
+     in what is stored, the page is opened */
   assert.deepEqual([...options.matchAll(/^.*\binit\(\);.*$/gm)].map((m) => m[0].trim().replace(/^.*\b(void|return|await) init\(\);.*$/, '$1 init();')), ['void init();', 'return init();', 'return init();', 'void init();', 'await init();']);
   assert.equal(options.split('visibilitychange').length - 1, 2, 'one listener for it, beside the one that asks about a short code at once, which is as it was');
   assert.ok(options.includes("document.addEventListener('visibilitychange', () => !document.hidden && nudge?.());\n"));
@@ -710,21 +713,23 @@ test('the options page shown again looks at the lines and at nothing else: its l
    which starts connecting again when no code is waited for; the page shown again asks the worker by itself to
    take out a line that has had its seven days, the worker writes the lines, and so a new code stood where
    "Refused" had been said. What a person sees is in tests/e2e/options-shown-again.test.mjs (cases 6 to 8). */
-test('a change of the lines alone is followed with the lines alone: the listener for what is stored calls `init` when the connection, the queue or the address changed, and otherwise hands the lines as they are now to the one function; which it is, is read from the names that changed (extension#80)', () => {
+test('a change of the lines alone is followed with the lines alone: the listener for what is stored calls `init` when the connection or the address changed, and otherwise hands the lines as they are now to the one function; which it is, is read from the names that changed (extension#80; since extension#83 the queue is not among the names that call `init`)', () => {
   const options = read('options.ts');
   /* the listener, whole: from its first line to the line that closes it */
   const listener = /\nchrome\.storage\.onChanged\.addListener\(\(changes, area\) => \{\n[\s\S]*?\n\}\);\n/.exec(options)?.[0] ?? '';
-  assert.equal(listener, "\nchrome.storage.onChanged.addListener((changes, area) => {\n  if (area !== 'local') return;\n  if ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes) void init();\n  else if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);\n});\n");
+  assert.equal(listener, "\nchrome.storage.onChanged.addListener((changes, area) => {\n  if (area !== 'local') return;\n  if ('credential' in changes || 'device' in changes || 'server' in changes) void init();\n  else {\n    if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);\n    if ('queue' in changes) void read('credential', 'queue').then(queueSays);\n  }\n});\n");
   assert.equal(options.split('storage.onChanged').length - 1, 1, 'the one listener for what is stored');
-  const [, , whole = '', alone = ''] = listener.split('\n').filter((l) => l.trim());
-  /* all that the page does when it is opened: for these four names, and the lines are not among them */
-  assert.deepEqual([...whole.matchAll(/'(\w+)' in changes/g)].map((m) => m[1]), ['credential', 'device', 'queue', 'server']);
+  /* extension#83: the line of the lines stands in the block of `else` (its fifth line; before, the fourth) */
+  const [, , whole = '', , alone = ''] = listener.split('\n').filter((l) => l.trim());
+  /* all that the page does when it is opened: for these three names (extension#83: the queue is not among them any
+     more), and the lines are not among them */
+  assert.deepEqual([...whole.matchAll(/'(\w+)' in changes/g)].map((m) => m[1]), ['credential', 'device', 'server']);
   assert.ok(whole.endsWith(') void init();') && !whole.includes('notSaved'), whole);
   /* the lines: only when none of those changed. They are handed on as the change gives them: nothing is read from
      what is stored, nothing is written, nothing is sent, and `init` is not called */
-  assert.ok(alone.startsWith("  else if ('notSaved' in changes) look("), alone);
+  assert.ok(alone.startsWith("    if ('notSaved' in changes) look("), alone);
   assert.ok(!/\binit\b|\bread\(|\bwrite\(|\bremove\(|sendMessage|startConnecting|serverAddress|\bcurrent\b|\battempt\b|\$\(/.test(alone), alone);
-  assert.deepEqual([...listener.matchAll(/'(\w+)' in changes/g)].map((m) => m[1]), ['credential', 'device', 'queue', 'server', 'notSaved'], 'each name is asked about once');
+  assert.deepEqual([...listener.matchAll(/'(\w+)' in changes/g)].map((m) => m[1]), ['credential', 'device', 'server', 'notSaved', 'queue'], 'each name is asked about once');
   /* a change that took the lines away (they go with the queue when the address is changed) has no new value: no lines */
   assert.ok(alone.includes('changes.notSaved.newValue as NotSaved[] | undefined) ?? []'), 'no lines when what is stored has none any more');
   /* which of the two a change is, is read from the names that changed and from nothing else. The listener, whole, is
@@ -732,6 +737,69 @@ test('a change of the lines alone is followed with the lines alone: the listener
      the case above: three lines) nothing is noted, so there is nothing a listener could ask about who wrote. */
   assert.equal(options.split("'ke-tidy'").length - 1, 1);
   assert.equal(options.split("'ke-seen'").length - 1, 1, 'the two things the page asks of the worker about the lines: each in its one place, as before');
+});
+
+/* ---------------------------------------------------------------- extension#83 */
+
+/* extension#83 (extension#80, its comment 8100073635, point 2). A change of the queue is followed with what the page
+   says about the saves that wait, and with nothing else. Before, it was followed with `init`, which starts
+   connecting again when no code is waited for: a save pressed in another tab while this browser is not connected
+   puts a save into the queue, and so a new code stood where "Refused" had been said (or that the code expired, or
+   that none was got), with one more code asked of the core and nothing pressed on the page. Here: the places in
+   the script that hold it. What a person sees is in tests/e2e/options-queue-change.test.mjs. */
+test('a change of the queue is followed with what the page says about the saves that wait, and with nothing else: the listener for what is stored does not call `init` for it, it reads the connection and the queue, them alone, and hands them to the one function `init` hands them to as well; that function is the one place that draws what waits; the lines and the queue in one change are each drawn (extension#83)', () => {
+  const options = read('options.ts');
+  const listener = /\nchrome\.storage\.onChanged\.addListener\(\(changes, area\) => \{\n[\s\S]*?\n\}\);\n/.exec(options)?.[0] ?? '';
+  const [, , whole = '', otherwise = '', alone = '', queue = '', closes = '', end = ''] = listener.split('\n').filter((l) => l.trim());
+  /* `init`: for the connection and the address. The queue is not among the names */
+  assert.equal(whole, "  if ('credential' in changes || 'device' in changes || 'server' in changes) void init();");
+  assert.ok(!whole.includes('queue'), whole);
+  assert.equal(listener.split('init').length - 1, 1, '`init` is named once in the listener: on that line');
+  /* everything else: one block, in which the lines and the queue are each asked about by themselves. Neither shuts
+     the other out, so a change that has both draws both, and `init` is not called for it */
+  assert.deepEqual([otherwise, closes, end], ['  else {', '  }', '});']);
+  assert.equal(alone, "    if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);");
+  assert.equal(queue, "    if ('queue' in changes) void read('credential', 'queue').then(queueSays);");
+  assert.ok(!/\belse\b/.test(alone + queue), 'two conditions side by side');
+  /* the queue's line: one reading of what is stored, of the connection and the queue and of nothing else (which of
+     the two places says what waits depends on whether this browser is connected); nothing is written, nothing is
+     sent, and nothing of the side that connects or of the address is named */
+  assert.deepEqual([...queue.matchAll(/\bread\(([^)]*)\)/g)].map((m) => m[1]), ["'credential', 'queue'"]);
+  assert.ok(!/\binit\b|\bwrite\(|\bremove\(|sendMessage|startConnecting|serverAddress|mayReach|codeState|\bview\(|\bcurrent\b|\battempt\b|\bapi\.|\$\(|\bshow\(/.test(queue), queue);
+
+  /* the one function: what it is handed, and its three lines (the comments between them left out) */
+  const says = /\nfunction queueSays\(stored: Pick<Stored, 'credential' \| 'queue'>\): void \{\n[\s\S]*?\n\}\n/.exec(options)?.[0] ?? '';
+  assert.deepEqual(says.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => l.trim()), [
+    "function queueSays(stored: Pick<Stored, 'credential' | 'queue'>): void {",
+    '  const waiting = stored.queue?.length ?? 0;',
+    "  show($('waiting-line'), !stored.credential && waiting ? t('opt_queued_connect', String(waiting)) : null);",
+    "  show($('queued-line'), stored.credential && waiting ? t(waitsForCore(stored.queue) ? 'opt_queued_busy' : 'opt_queued', String(waiting)) : null);",
+    '}',
+  ]);
+  assert.ok(!/\bread\(|\bwrite\(|\bremove\(|storage|sendMessage|\binit\b|startConnecting/.test(says), 'the function is handed what is stored: it reads nothing, writes nothing, sends nothing and starts nothing');
+  /* declared once; called by `init`, and handed to the listener's reading */
+  assert.equal(options.split('function queueSays(').length - 1, 1, 'declared once');
+  assert.equal(options.split('queueSays(').length - 1, 2, 'declared, and called by `init`');
+  assert.equal(options.split('.then(queueSays)').length - 1, 1, 'and handed what the listener read');
+  const init = options.slice(options.indexOf('async function init(): Promise<void> {'), options.indexOf('/* the stored state is the truth'));
+  assert.ok(init.length > 500 && init.includes('\n  queueSays(stored); // the same: what waits is said whatever the connection is\n'), '`init` hands it what it read with the rest');
+  assert.equal(init.split('queueSays(').length - 1, 1);
+  /* it is where what waits is drawn, and nothing of that is anywhere else in the script: the two places, the three
+     sentences, and the question what the queue waits for are each named once, in that function */
+  for (const name of ["'waiting-line'", "'queued-line'", "'opt_queued_connect'", "'opt_queued_busy'", "'opt_queued'", 'waitsForCore(']) {
+    assert.equal(options.split(name).length - 1, 1, `${name} in the script`);
+    assert.equal(says.split(name).length - 1, 1, `${name} in the function`);
+  }
+  /* nothing else on the page comes from the queue: what is stored of it is looked into in that function alone */
+  assert.equal(options.split('stored.queue').length - 1, 2, 'how many wait, and what they wait for');
+  assert.equal(says.split('stored.queue').length - 1, 2, 'both in the function');
+  assert.ok(!/stored\.queue|\bwaiting\b/.test(init), '`init` itself takes nothing from the queue any more');
+  /* the name of the stored queue in the script: read when the page is opened (with the rest), dropped with the
+     lines when the address is changed, asked about and read in the listener, and in what the function is handed */
+  assert.equal(options.split("'queue'").length - 1, 5);
+  /* the page still never writes the queue, and the lines are still followed as they were */
+  assert.ok(!/write\(\{[^}]*queue/.test(options));
+  assert.equal(options.split('look(').length - 1, 4, 'declared, called by `init` and by the two listeners, as before');
 });
 
 /* ---------------------------------------------------------------- extension#81 */
