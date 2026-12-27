@@ -26,7 +26,7 @@ import { LIMITS, SAVE_MESSAGES } from './generated/contract.ts';
 import { bareQueue, bareRequest } from './lib/address.ts';
 import * as api from './lib/api.ts';
 import { imageFrames } from './lib/frames.ts';
-import { fromBase64, prepareImage } from './lib/image.ts';
+import { bytesOf, prepareImage } from './lib/image.ts';
 import { imageAsLink, menuTarget, MENUS, nameOf, pageProblem, pageRequest, type Entry, type MenuInfo, type NoSave } from './lib/items.ts';
 import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
 import { keptAt, lineOf, withLine, withoutLine } from './lib/notsaved.ts';
@@ -169,7 +169,12 @@ async function send(conn: api.Conn, entry: PendingSave): Promise<Sent> {
     if (ticket.data.status === 'upload') {
       /* the core answered, and what it said cannot be acted on: final, as before (the code is this client's own word) */
       if (!ticket.data.upload_url) return { kind: 'refused', status: 200, code: 'no_upload_url', at: 'asset', reason: t('why_status') };
-      const put = await api.uploadBytes(conn, ticket.data.upload_url, new Blob([fromBase64(img.base64)], { type: img.content_type }), img.content_type);
+      /* extension#87: the picture's bytes cannot be made from what is stored (lib/image.ts, `bytesOf`; the extension
+         never queues such a picture). Final too, and nothing is thrown: the save is said to be not saved, with the
+         words for a picture that cannot be read, and the saves behind it in the queue go out. */
+      const bytes = bytesOf(img);
+      if (!bytes) return { kind: 'refused', status: 200, code: 'no_bytes', at: 'asset', reason: t('why_image') };
+      const put = await api.uploadBytes(conn, ticket.data.upload_url, new Blob([bytes], { type: img.content_type }), img.content_type);
       if (!put.ok) return refused(put, 'asset');
       const done = await api.completeUpload(conn, ticket.data.asset_id);
       if (!done.ok) return refused(done, 'asset');

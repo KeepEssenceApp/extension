@@ -22,6 +22,20 @@ export function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+/** extension#87. The bytes of a picture that waits in the queue; null when they cannot be made from what is stored
+    there: its `base64` is not a text, or it is one that cannot be decoded. The extension never queues such a
+    picture. Before, the worker decoded what was stored as it was, and one that could not be decoded was thrown
+    over every time the queue was sent: the saves behind it were never sent. */
+export function bytesOf(image: unknown): Uint8Array<ArrayBuffer> | null {
+  const base64 = (image as { base64?: unknown } | null | undefined)?.base64;
+  if (typeof base64 !== 'string') return null;
+  try {
+    return fromBase64(base64);
+  } catch {
+    return null;
+  }
+}
+
 export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('');

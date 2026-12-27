@@ -215,7 +215,9 @@ test('one place decides what a save is, and whoever reads the stored queue reads
   assert.equal(background.split('bareQueue(').length - 1, 1);
   assert.ok(!/isSave|savesOf|isRecord|Array\.isArray|typeof \w+(\.\w+)* === 'object'/.test(background), 'no rule of its own');
   const queue = code(read('lib/queue.ts'));
-  assert.ok(!/isSave|savesOf|isRecord|Array\.isArray|typeof /.test(queue), 'lib/queue.ts is handed the saves and asks nothing');
+  assert.ok(!/isSave|savesOf|isRecord|Array\.isArray/.test(queue), 'lib/queue.ts is handed the saves and has no rule of its own about what a save is');
+  /* extension#87: the one thing it asks is whether a part of a save is a text, where the size is counted */
+  assert.deepEqual(queue.match(/typeof [^;]*;/g), ["typeof x === 'string' ? x.length : 0);"], 'and asks nothing else');
   /* the options page: what is stored as the queue is read in one place, through `savesOf` */
   const options = read('options.ts');
   assert.ok(options.includes("import { savesOf } from './lib/address.ts';\n"));

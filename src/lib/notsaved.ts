@@ -13,6 +13,7 @@
    (`keptAt`).
 
    Pure: the caller keeps the list in chrome.storage.local, and says what time it is. */
+import { titleOf } from './items.ts';
 import type { Ended } from './queue.ts';
 import type { NotSaved } from './types.ts';
 
@@ -50,11 +51,13 @@ export const leavesLine = (_ended: Ended): boolean => true;
     that is not a web page and has no title) keeps a line too. There is nothing of it to keep but its key and when
     it ended, so that is all its line holds; what the page writes on such a line is the catalogue's own words
     (`lineShows`). Before, it left no line and its "!" went after five seconds.
-    extension#73: the address is kept without its `user:password@` part (`bare`), and otherwise as it came. */
+    extension#73: the address is kept without its `user:password@` part (`bare`), and otherwise as it came.
+    extension#87: a title that is not a text is no title (lib/items.ts, `titleOf`): the line is made, without one.
+    Before, making the line threw, and the save had neither a line nor a sentence. */
 export function lineOf(ended: Ended, now: number): NotSaved | null {
   if (!leavesLine(ended)) return null;
   const { key, request } = ended.entry;
-  const title = (request.title ?? '').trim();
+  const title = titleOf(request);
   const url = web(request.url) ? bare(request.url) : undefined;
   return { key, ...(title ? { title } : {}), ...(url ? { url } : {}), at: now };
 }

@@ -126,14 +126,26 @@ export function selectionOf(page: SaveRequest): SaveRequest | null {
   return page.kind === 'link' && page.text ? selectionRequest(page.text, page.url, page.title, page.entry) : null;
 }
 
+/** extension#87. The title of a request as a text: what stands there, without the white space around it; '' when
+    there is none, and '' when what stands there is not a text (a number, true, a list, a record). The extension
+    never queues such a request. One that waits in the queue all the same is sent as it is, and whoever has to
+    show or say its title reads it through this, so nothing is thrown over it: its line among the saves that were
+    not saved (lib/notsaved.ts, `lineOf`) and its name (`nameOf`) are those of a save without a title. This is the
+    one place that decides it. */
+export function titleOf(request: SaveRequest): string {
+  const title: unknown = request.title;
+  return typeof title === 'string' ? title.trim() : '';
+}
+
 const NAME_MAX = 30;
 
 /** extension#39. What a save is called when the user has to be told which one it was (a save that was given up:
     nobody may be looking at its page by then): the title of the page it was pressed on, also for a selection or a
     picture of that page; a title longer than 30 characters is cut there, with "…" after it. Without a title: the
-    host of the save's address (`example.com`). '' when it has neither. */
+    host of the save's address (`example.com`). '' when it has neither.
+    extension#87: a title that is not a text is no title (`titleOf`). */
 export function nameOf(request: SaveRequest): string {
-  const title = (request.title ?? '').trim();
+  const title = titleOf(request);
   if (title) {
     const chars = [...title]; // whole characters: a sign made of two code units is not cut in half
     return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX).join('').trimEnd()}…` : title;
