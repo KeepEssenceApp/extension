@@ -1374,3 +1374,201 @@ test('this browser is asked, in a worker that is a new one, what it does with ea
     'with a key of the first kind this browser makes no head and no request, `fetch` ends before anything is sent and the core hears nothing; with a key of the second kind it makes all three and the core hears the key as the head carries it',
   );
 });
+
+/* ================================================================ extension#100: a page whose key ends in a line break, with selected text
+
+   A page that was pressed with text selected and that the core has already is answered "already saved"; the
+   selected text is then sent by itself, under the page's key and ":selection" (extension#41; lib/queue.ts,
+   `selectionLeft`). The page's own request goes out under its key as the head carries it: the browser takes the
+   tabs, blanks, line feeds and carriage returns off both ends. When the page's key ends in a line feed or a
+   carriage return, that line break stands in the middle once ":selection" is put after it, and with such a text
+   the browser makes no request (extension#98). v1.4.10 took that for "no answer, try again later": the page was
+   answered, its selection was never sent, the page stayed at the head of the queue, and the saves behind it were
+   never sent. Nothing was said. The extension never writes such a key; it is for what is stored all the same.
+
+   The page's key cannot be given up for another (extension#98 does that for a key no request was ever made
+   with): the page did go out under it. So the page's key stays what it is, and only when no request can be
+   made with the page's key and ":selection" is the selection's key made of the page's key as the page went out
+   under it, and ":selection". No request was ever made with the text that stood there before, so the core has
+   nothing under it. A selection's key a request is made with is the key it was, letter for letter: it may have
+   reached the core.
+
+   The first case is the failing control (it is red on v1.4.10):
+
+    19  connected; pages the core has already, each with selected text, each under a key that ends in a line
+        feed or a carriage return (alone, or among blanks and tabs), in front of a save in order; the worker is
+        a new one. The queue is sent: each page goes out under its key as the head carries it and is answered
+        "already saved"; its selection goes out under that key and ":selection" and the core keeps the text;
+        the save in order reaches the core; the queue is empty and what was stored was never written with
+        another key.
+
+   Behind it, what it does not show:
+
+    20  the same with keys that make a request with ":selection" after them too (in order; line feeds, blanks
+        and tabs before it; a blank, a tab or U+00A0 after it): each selection goes out under the key it went
+        out under before, a blank or a tab in the middle of it where the page's key ends in one.
+    21  this browser is asked what it makes of a key with each of these at its ends: it takes off tabs, blanks,
+        line feeds and carriage returns and nothing else, and the core hears what the head is said to carry. */
+
+/** a key in order (made up): the piece each key of these cases is made around */
+const piece100 = (which, i) => `made-up-100-${which}-key-${i}`;
+/** Ends of a page's key with which a request is made with ":selection" after it too: [what it is, the page's key
+    from its piece, what the head carries of the page's key, what the head carries of the selection's key] */
+const ENDS_AS_BEFORE = [
+  ['in order', (k) => k, (k) => k, (k) => `${k}:selection`],
+  ['a line feed before it', (k) => `\n${k}`, (k) => k, (k) => `${k}:selection`],
+  ['a carriage return, a line feed, a blank and a tab before it', (k) => `\r\n \t${k}`, (k) => k, (k) => `${k}:selection`],
+  ['a blank after it', (k) => `${k} `, (k) => k, (k) => `${k} :selection`],
+  ['a tab after it', (k) => `${k}\t`, (k) => k, (k) => `${k}\t:selection`],
+  ['a line feed before it and a blank after it', (k) => `\n${k} `, (k) => k, (k) => `${k} :selection`],
+  ['U+00A0 after it (a no-break space: the browser leaves it)', (k) => `${k}\u00a0`, (k) => `${k}\u00a0`, (k) => `${k}\u00a0:selection`],
+];
+/** Ends of a page's key with which no request is made once ":selection" is put after it: [what it is, the page's
+    key from its piece, what the head carries of the page's key]. The selection goes out under that and
+    ":selection". */
+const ENDS_IN_A_LINE_BREAK = [
+  ['a line feed after it', (k) => `${k}\n`, (k) => k],
+  ['a carriage return after it', (k) => `${k}\r`, (k) => k],
+  ['a carriage return and a line feed after it', (k) => `${k}\r\n`, (k) => k],
+  ['a blank and a line feed after it', (k) => `${k} \n`, (k) => k],
+  ['a line feed and a blank after it', (k) => `${k}\n `, (k) => k],
+  ['a line feed before it and after it', (k) => `\n${k}\n`, (k) => k],
+  ['a carriage return, a line feed and a tab after it', (k) => `${k}\r\n\t`, (k) => k],
+  ['U+00A0 and a line feed after it (the browser takes off the line feed and leaves the no-break space)', (k) => `${k}\u00a0\n`, (k) => `${k}\u00a0`],
+];
+/** Pages the core has already (each saved before under a key of its own, without a selection), then the same
+    pages again, each with selected text and under the key the case gives it, in front of a save in order; the
+    queue is sent by a worker that is a new one, so the `fetch` the extension calls is the browser's own. What
+    that left: what the sending of a queue leaves (`left`), every save the core was sent, in order, with its key
+    as the core heard it, what the core keeps of each page, and the keys of the queue each time it was written. */
+async function pagesTheCoreHas(which, ends, n) {
+  await fromTheStart();
+  await inANewWorker();
+  const pages = ends.map(([, make], i) => ({
+    key: make(piece100(which, i)),
+    url: `https://example.com/made-up-100-${which}-${i}`,
+    title: `编造的一页 100-${which}-${i}`,
+    words: `编造的选中文字 100-${which}-${i}`,
+  }));
+  const before = pages.map((p, i) => ({ key: `made-up-100-${which}-before-${i}`, request: { kind: 'link', url: p.url, title: p.title, entry: 'toolbar' }, at: Date.now() - 3 * HOUR }));
+  const from0 = backend.fake.state.requests.length;
+  const first = await sentAndLeft(before, before.at(-1), from0, 0);
+  assert.deepEqual(
+    [first.stored, first.thrown, saves(from0).map(([key]) => key), pages.map((p) => backend.fake.state.items.filter((i) => i.request.url === p.url).map((i) => i.request.kind))],
+    [[], [], before.map((e) => e.key), pages.map(() => ['link'])],
+    'before the case: the core has each page, once, as a link',
+  );
+  const again = pages.map((p) => ({ key: p.key, request: { kind: 'link', url: p.url, title: p.title, text: p.words, entry: 'toolbar' }, at: Date.now() - 2 * HOUR }));
+  const good = aSave(n);
+  await forget();
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    const after = await sentAndLeft([...again, good], good, from, 0);
+    read = {
+      ...after,
+      atCore: saves(from).map(([key, body]) => [key, body?.kind ?? null, body?.url ?? null]),
+      keptByCore: pages.map((p) => backend.fake.state.items.filter((i) => i.request.url === p.url).map((i) => [i.request.kind, i.request.text ?? null])),
+      written: (await written('queue')).map((queue) => (queue ?? []).map((e) => e?.key ?? null)),
+    };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  return { pages, again, good, read };
+}
+/** what such a sending leaves when every page was answered, every selection was sent and kept, and the save in
+    order arrived: `carried[i]` is what the head carries of page i's key and of its selection's key */
+const allArrived = ({ pages, again, good }, carried) => ({
+  goodAtCore: 1,
+  stored: [],
+  thrown: [],
+  lines: [],
+  notified: 0,
+  mark: '',
+  atCore: [...pages.flatMap((p, i) => [[carried[i][0], 'link', p.url], [carried[i][1], 'text', p.url]]), [good.key, 'link', good.request.url]],
+  keptByCore: pages.map((p) => [['link', null], ['text', p.words]]),
+  written: [[...again.map((e) => e.key), good.key], []],
+});
+
+/* ---------------------------------------------------------------- 19 */
+
+test('connected, and what is stored holds pages the core has already, each with selected text and each under a key that ends in a line feed or a carriage return (alone, or with blanks and tabs around it), with a save in order behind them; the worker is a new one. The queue is sent: each page goes out once under its key as the head carries it and is answered "already saved"; its selected text goes out once under that key and ":selection", and the core keeps the text; the save in order reaches the core once under the key it had; the queue is written once, empty, and never with another key; nothing is said, no line is kept, nothing is thrown (extension#100)', T, async () => {
+  const sending = await pagesTheCoreHas('line-break', ENDS_IN_A_LINE_BREAK, 19);
+  console.log(`# found, pages the core has, with selected text, under keys that end in a line break, sent by a new worker, interface ${lang}: ${JSON.stringify(sending.read)}`);
+  const carried = ENDS_IN_A_LINE_BREAK.map(([, , asCarried], i) => [asCarried(piece100('line-break', i)), `${asCarried(piece100('line-break', i))}:selection`]);
+  assert.deepEqual(
+    sending.read,
+    allArrived(sending, carried),
+    'each page goes out under its key as the head carries it and its selection under that key and ":selection"; the core keeps each text; the save behind them reaches the core; the queue is empty and was never written with another key; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 20 */
+
+test('connected, and what is stored holds pages the core has already, each with selected text and each under a key a request is made with also when ":selection" stands after it (one in order; line feeds, carriage returns, blanks and tabs before it; a blank, a tab or a no-break space after it), with a save in order behind them; the worker is a new one. The queue is sent: each selected text goes out once under the page`s key as it is stored and ":selection", as the head carries that: a blank or a tab in the middle of it where the page`s key ends in one; the core keeps each text; the save in order reaches the core; the queue is written once, empty; nothing is said, no line is kept, nothing is thrown (extension#100)', T, async () => {
+  const sending = await pagesTheCoreHas('as-before', ENDS_AS_BEFORE, 20);
+  console.log(`# found, pages the core has, with selected text, under keys a request is made with also with ":selection" after them, sent by a new worker, interface ${lang}: ${JSON.stringify(sending.read)}`);
+  const carried = ENDS_AS_BEFORE.map(([, , ofThePage, ofTheSelection], i) => [ofThePage(piece100('as-before', i)), ofTheSelection(piece100('as-before', i))]);
+  assert.deepEqual(
+    sending.read,
+    allArrived(sending, carried),
+    'a selection`s key a request is made with is the key it was: the page`s key as it is stored and ":selection", as the head carries it, with the blank or the tab the page`s key ends in standing in the middle; the queue is written once, empty; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 21 */
+
+/** What this browser makes of a key with something at its ends: [what it is, the text, what the head carries of
+    it]. Each is one a request is made with and the core hears. */
+const AT_THE_ENDS = [
+  ['a line feed before it', '\nmade-up-100-ends', 'made-up-100-ends'],
+  ['a line feed after it', 'made-up-100-ends\n', 'made-up-100-ends'],
+  ['a carriage return before it', '\rmade-up-100-ends', 'made-up-100-ends'],
+  ['a carriage return after it', 'made-up-100-ends\r', 'made-up-100-ends'],
+  ['a tab before it', '\tmade-up-100-ends', 'made-up-100-ends'],
+  ['a tab after it', 'made-up-100-ends\t', 'made-up-100-ends'],
+  ['a blank before it', ' made-up-100-ends', 'made-up-100-ends'],
+  ['a blank after it', 'made-up-100-ends ', 'made-up-100-ends'],
+  ['a carriage return and a line feed before it', '\r\nmade-up-100-ends', 'made-up-100-ends'],
+  ['a carriage return and a line feed after it', 'made-up-100-ends\r\n', 'made-up-100-ends'],
+  ['a blank and a line feed after it', 'made-up-100-ends \n', 'made-up-100-ends'],
+  ['a line feed and a blank after it', 'made-up-100-ends\n ', 'made-up-100-ends'],
+  ['a line feed before it and after it', '\nmade-up-100-ends\n', 'made-up-100-ends'],
+  ['a carriage return, a line feed and a tab after it', 'made-up-100-ends\r\n\t', 'made-up-100-ends'],
+  ['all four before it and after it', ' \t\r\nmade-up-100-ends\n\r\t ', 'made-up-100-ends'],
+  ['a blank in it and a line feed after it', 'made-up 100-ends\n', 'made-up 100-ends'],
+  ['U+00A0 before it (a no-break space)', '\u00a0made-up-100-ends', '\u00a0made-up-100-ends'],
+  ['U+00A0 after it', 'made-up-100-ends\u00a0', 'made-up-100-ends\u00a0'],
+  ['U+00A0 and a line feed after it', 'made-up-100-ends\u00a0\n', 'made-up-100-ends\u00a0'],
+  ['U+0085 after it (a next line)', 'made-up-100-ends\u0085', 'made-up-100-ends\u0085'],
+  ['U+0085 and a carriage return after it', 'made-up-100-ends\u0085\r', 'made-up-100-ends\u0085'],
+];
+
+test('this browser is asked, in a worker that is a new one, what it makes of a key with tabs, blanks, line feeds, carriage returns, no-break spaces and next-line characters at its ends, as the head `Idempotency-Key`: the head it makes, the head of the request it makes and the key the core hears of a `fetch` that is sent are the same text, the key without the tabs, blanks, line feeds and carriage returns at its two ends, and with everything else of it as it was (extension#100)', T, async () => {
+  await fromTheStart();
+  await inANewWorker();
+  const from = backend.fake.state.requests.length;
+  const asked = await inWorker(
+    async ([address, all]) => {
+      const out = [];
+      for (let i = 0; i < all.length; i++) {
+        const key = all[i];
+        const head = new Headers([['Idempotency-Key', key]]).get('Idempotency-Key');
+        const request = new Request(address, { method: 'POST', headers: { 'Idempotency-Key': key } }).headers.get('Idempotency-Key');
+        const answered = await fetch(address, { method: 'POST', headers: { 'Idempotency-Key': key, 'Content-Type': 'application/json' }, body: JSON.stringify({ asked: i }) }).then(() => true, () => false);
+        out.push([head, request, answered]);
+      }
+      return out;
+    },
+    [`${backend.url}/v1/items`, AT_THE_ENDS.map(([, key]) => key)],
+  );
+  await sleep(300);
+  const heardOfThem = saves(from);
+  const read = AT_THE_ENDS.map((_, i) => [...asked[i], heardOfThem.filter(([, body]) => body?.asked === i).map(([key]) => key)]);
+  console.log(`# found, this browser asked about the ends of a key, ${context.browser()?.version() ?? ''}: ${JSON.stringify(read)}`);
+  assert.deepEqual(
+    read,
+    AT_THE_ENDS.map(([, , asCarried]) => [asCarried, asCarried, true, [asCarried]]),
+    'the head, the head of the request and the key the core hears are the key without the tabs, blanks, line feeds and carriage returns at its ends; a no-break space and a next-line character stay where they are',
+  );
+});
