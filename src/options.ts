@@ -9,7 +9,7 @@ import { deviceName, serverOrigin } from './lib/items.ts';
 import { closed, langOf, withReason } from './lib/messages.ts';
 import { keptAt, lineShows } from './lib/notsaved.ts';
 import { verdict, waitsForCore } from './lib/queue.ts';
-import { DEFAULT_SERVER, mayReach, originPattern, read, remove, serverAddress, write } from './lib/store.ts';
+import { DEFAULT_SERVER, mayReach, originPattern, read, remove, serverAddress, type Stored, write } from './lib/store.ts';
 import type { DeviceCode, NotSaved } from './lib/types.ts';
 
 const POLL_MS = 2000;
@@ -251,9 +251,9 @@ function notSaved(lines: NotSaved[]): void {
     stored is not that, the worker is asked to make it so (it is the only one that writes the lines); the page
     then follows what is stored, as everywhere else.
     extension#80: this is the one place that does it. It is handed the stored lines when the page is opened and
-    whenever the page follows a change of the connection, the queue or the address (`init`); when the lines
-    changed and none of those did; and when the page is shown again. The last two look at the lines and at nothing
-    else (the two listeners at the end of this file). */
+    whenever the page follows a change of the connection or the address (`init`; until extension#83 a change of
+    the queue was followed so too); when the lines changed and neither of those did; and when the page is shown
+    again. The last two look at the lines and at nothing else (the two listeners at the end of this file). */
 function look(kept: NotSaved[]): void {
   const lines = keptAt(kept, Date.now());
   if (lines !== kept) void chrome.runtime.sendMessage({ type: 'ke-tidy' }).catch(() => {});
@@ -320,6 +320,25 @@ $('server-save').addEventListener('click', () => {
   });
 });
 
+/* ---------------------------------------------------------------- the queue */
+
+/** extension#83. What the page says about the saves that wait in the queue: how many there are, in one of two
+    places by whether this browser is connected. It is all that the page draws from the queue, and this is the one
+    place that draws it. It is handed what is stored of the connection and of the queue: by `init`, which read them
+    with all the rest, when the page is opened and whenever it follows a change of the connection or of the
+    address; and by the listener for what is stored (at the end of this file), which reads the two by themselves,
+    when the queue changed and neither of those did. */
+function queueSays(stored: Pick<Stored, 'credential' | 'queue'>): void {
+  const waiting = stored.queue?.length ?? 0;
+  /* extension#39. Not connected, and something waits: a press before connecting put it in the queue and opened this
+     page. It is said at the top of the card, under its title, in the size of the body, so that it is what a person
+     sees first: the press did not save yet, and connecting is what saves it. */
+  show($('waiting-line'), !stored.credential && waiting ? t('opt_queued_connect', String(waiting)) : null);
+  /* Connected: the small line at the bottom of the card, as it was. "once you are online and connected" is said only
+     when that is what the queue waits for. */
+  show($('queued-line'), stored.credential && waiting ? t(waitsForCore(stored.queue) ? 'opt_queued_busy' : 'opt_queued', String(waiting)) : null);
+}
+
 /* ---------------------------------------------------------------- start */
 
 let checked = ''; // the credential last checked with the core, so a stored change does not ask again
@@ -333,14 +352,7 @@ async function init(): Promise<void> {
   const address = $<HTMLInputElement>('server');
   if (document.activeElement !== address) address.value = server;
   look(stored.notSaved ?? []); // whatever the connection is: connected or not, the address allowed or not
-  const waiting = stored.queue?.length ?? 0;
-  /* extension#39. Not connected, and something waits: a press before connecting put it in the queue and opened this
-     page. It is said at the top of the card, under its title, in the size of the body, so that it is what a person
-     sees first: the press did not save yet, and connecting is what saves it. */
-  show($('waiting-line'), !stored.credential && waiting ? t('opt_queued_connect', String(waiting)) : null);
-  /* Connected: the small line at the bottom of the card, as it was. "once you are online and connected" is said only
-     when that is what the queue waits for. */
-  show($('queued-line'), stored.credential && waiting ? t(waitsForCore(stored.queue) ? 'opt_queued_busy' : 'opt_queued', String(waiting)) : null);
+  queueSays(stored); // the same: what waits is said whatever the connection is
   $('server-line').textContent = $('connect-server-line').textContent = t('opt_server_at', server);
 
   const reach = await mayReach(server);
@@ -401,18 +413,30 @@ async function init(): Promise<void> {
 }
 
 /* the stored state is the truth: connected, revoked, queued — the page follows it.
-   extension#80: by what changed. The connection, the queue or the address: the page does all that it does when it
-   is opened (`init`), as before. The lines of the saves that were not saved, and none of those: the lines are drawn
-   from what they are now, and nothing else on the page is touched (`look`). Before, such a change was followed
-   with `init` as well, and `init` starts connecting again when no code is waited for. The worker writes the lines
-   when it takes one out, which the page shown again asks for by itself when a line has had its seven days: so a
-   person who came back found a new code where "Refused" had been said, with one more code asked of the core and
-   nothing pressed. Pressing "Got it" on a line did the same, and does not any more. Which of the two a change is,
-   is read from the names that changed and from nothing else: the page does not note what it asked the worker for. */
+   extension#80: by what changed. The connection or the address: the page does all that it does when it is opened
+   (`init`), as before. The lines of the saves that were not saved, and none of those: the lines are drawn from
+   what they are now, and nothing else on the page is touched (`look`). Before, such a change was followed with
+   `init` as well, and `init` starts connecting again when no code is waited for. The worker writes the lines when
+   it takes one out, which the page shown again asks for by itself when a line has had its seven days: so a person
+   who came back found a new code where "Refused" had been said, with one more code asked of the core and nothing
+   pressed. Pressing "Got it" on a line did the same, and does not any more. Which of them a change is, is read
+   from the names that changed and from nothing else: the page does not note what it asked the worker for.
+   extension#83: the queue is followed the same way. It changed, and neither the connection nor the address did:
+   what the page says about the saves that wait is drawn from what is stored now, and nothing else on the page is
+   touched (`queueSays`; which of its two places says it depends on whether this browser is connected, so that is
+   read with the queue, and nothing is written). Before, such a change was followed with `init` too. The worker
+   puts a save into the queue when one is pressed while this browser is not connected, in whatever tab: so a page
+   that said "Refused" (or that the code expired, or that none was got) got a new code by itself, with one more
+   code asked of the core and nothing pressed on it. The lines and the queue in one change: each of the two is
+   drawn, and `init` is not called. With the connection or the address in the change it is `init`, whatever else
+   changed with them: `init` draws the lines and what waits as well. */
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
-  if ('credential' in changes || 'device' in changes || 'queue' in changes || 'server' in changes) void init();
-  else if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);
+  if ('credential' in changes || 'device' in changes || 'server' in changes) void init();
+  else {
+    if ('notSaved' in changes) look((changes.notSaved.newValue as NotSaved[] | undefined) ?? []);
+    if ('queue' in changes) void read('credential', 'queue').then(queueSays);
+  }
 });
 
 /* extension#73. When this page is shown again (its tab, or its window, was not in front), it looks at the lines
