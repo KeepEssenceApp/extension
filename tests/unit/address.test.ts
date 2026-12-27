@@ -250,7 +250,8 @@ test('one function takes the part out, and it is used in three places: where a l
   /* its code, without the words about it */
   const code = address.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.ok(code.includes('export function bareQueue(') && !/\.replace\(|RegExp|new URL|Date\.now|new Date|chrome\./.test(code), 'it has no pattern of its own, does not read an address apart, and has no clock and no storage');
-  assert.deepEqual([...address.matchAll(/^export (?:function|const) (\w+)/gm)].map((m) => m[1]), ['bareRequest', 'bareQueue']);
+  /* extension#85: `isSave` and `savesOf` are here too: what a save is, and the saves in what is stored (tests/unit/not-a-save.test.ts) */
+  assert.deepEqual([...address.matchAll(/^export (?:function|const) (\w+)/gm)].map((m) => m[1]), ['isSave', 'savesOf', 'bareRequest', 'bareQueue']);
 });
 
 test('the worker: a press becomes a save in one place, with its address without the part; the queue is read in one place, as it is to wait, and written when that is not what is stored; it is read when the worker starts, when the browser starts and when the extension is installed or updated, connected or not; nothing is said about it, and there is no timer and no permission for it (extension#81)', () => {
