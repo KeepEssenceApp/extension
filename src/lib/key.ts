@@ -5,7 +5,9 @@
    save or a line without one. This is for what is stored all the same without a key that is one: left by
    something else, or by a version that stored what it found.
 
-   extension#98. And for a save that is stored under a key no request can be made with (`carried`). */
+   extension#98. And for a save that is stored under a key no request can be made with (`carried`).
+
+   extension#100. And what a key goes out as (`asCarried`), for the key of a selection's own save. */
 
 /** What a key is: a text that is not empty. No key at all, an empty text, null, a number, true or false, a record
     and a list are none. What the text is does not matter here (how long it is, what is in it): what the core
@@ -77,3 +79,24 @@ export function keyed<T extends { key: string }>(all: T[], newKey: () => string)
   const out = all.map((one) => (has(one) ? one : { ...one, key: newKey() }));
   return out.every((one, i) => one === all[i]) ? all : out;
 }
+
+/** extension#100. A key as it goes out: the text the head carries once the browser has made the head of this
+    key. That is the key without the tabs, blanks, line feeds and carriage returns at its two ends, and with
+    everything else of it as it was (the Fetch standard "normalizes" a header value so; a no-break space, a
+    vertical tab or a form feed at an end stays where it is, which `trim` would take off).
+    It is not written out here either. The runtime is asked for the head it makes of the key, with the same
+    question as in `carried`, so this takes off what the browser takes off, and goes on doing so when that
+    moves. tests/unit/queued-selection.test.ts holds it for every code unit as Node does it,
+    tests/e2e/queue-entry-bad-image-or-title.test.mjs as the browser does it, against the key the core hears.
+    When no head is made with the text (`carried` says no to it), when the runtime cannot be asked, or when what
+    it hands back is no text, the key comes back as it is: nothing can be said about what it would go out as.
+    Nothing is thrown, whatever the runtime does.
+    Used where the key of a selection's own save is made (lib/queue.ts, `selectionLeft`). */
+export const asCarried = (key: string): string => {
+  try {
+    const head = new Headers([[HEAD, key]]).get(HEAD);
+    return typeof head === 'string' ? head : key;
+  } catch {
+    return key;
+  }
+};
