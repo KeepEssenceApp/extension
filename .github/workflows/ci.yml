@@ -95,8 +95,7 @@ jobs:
       - name: the case files of this part
         run: |
           set -o pipefail
-          # CONTROL B of extension#88 (red on purpose; the next commit puts this back): one case file is left out.
-          node dev/e2e-parts.mjs ${{ matrix.part }} ${{ strategy.job-total }} | grep -v -x -F 'tests/e2e/online.test.mjs' | tee e2e-files.txt
+          node dev/e2e-parts.mjs ${{ matrix.part }} ${{ strategy.job-total }} | tee e2e-files.txt
       # What `npm run test:e2e` does, with the files of this part in the place of all of them
       # (tests/unit/e2e-parts.test.ts holds the two together).
       - name: browser cases
@@ -104,6 +103,8 @@ jobs:
           set -o pipefail
           mapfile -t files < e2e-files.txt
           test "${#files[@]}" -gt 0
+          # CONTROL C of extension#88 (red on purpose; the next commit puts this back): one notification case is left out.
+          files=("--test-skip-pattern=/own page is not saved/" "${files[@]}")
           node build.mjs
           node build.mjs --test
           node --test --test-concurrency=1 "${files[@]}" 2>&1 | tee e2e.log
