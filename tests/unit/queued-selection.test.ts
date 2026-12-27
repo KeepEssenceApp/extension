@@ -427,5 +427,6 @@ test('a page that an older version queued with a `user:password@` part in its ad
   /* the worker: what a look at the queue hands to `replay` is the queue it was given, and that is the queue as it is read */
   const worker = read('background.ts');
   assert.match(whole(worker, 'async function flushQueue('), /withQueue\(async \(queue\) => \{[^]*?\bflush\(queue, \(entry\) => replay\(entry, /, 'the saves `replay` is given are the ones `withQueue` handed over');
-  assert.match(whole(worker, 'function withQueue<'), /\bchange\(bareQueue\(queue\)\)/, '`withQueue` hands the queue over as it is to wait: without the part');
+  /* extension#93: with its keys, which are given to the queue that is already without the part */
+  assert.match(whole(worker, 'function withQueue<'), /\bconst bared = bareQueue\(queue\);\n +const waiting = keyed\(bared, newKey\);\n[^]*?\bchange\(waiting\)/, '`withQueue` hands the queue over as it is to wait: without the part');
 });

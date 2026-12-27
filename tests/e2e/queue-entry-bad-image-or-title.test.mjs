@@ -636,3 +636,480 @@ test('a picture that is in order, queued, is sent as before: the upload is asked
   assert.deepEqual(requests, ['POST /v1/assets', 'PUT /upload/ID', 'POST /v1/assets/ID/complete', 'POST /v1/items', 'POST /v1/items'], 'the upload is asked for, the bytes are uploaded, the upload is completed, the picture is saved; then the save behind it');
   assert.deepEqual(held, { saved: true, kind: 'image', stored: true, sameBytes: true }, 'the core holds the picture, and its bytes are the bytes it was made of');
 });
+
+/* ================================================================ extension#93: a save that has no key, or whose key is not a text
+
+   An entry that has a request is a save whatever its key is (extension#85), and the extension never writes one
+   without a key or with a key that is not a text. When one is in what is stored all the same, v1.4.8 sends it with
+   its key as it is: a save without a key goes out under the head `Idempotency-Key: undefined`. The core takes the
+   first of them for a save under the key "undefined"; every one after it is answered as that same save again, so
+   the core keeps nothing of it, and here there is no line and no sentence and the queue is empty: it is gone
+   quietly. And when the core refuses such a save, its line cannot be taken away with "Got it" (only a key that is
+   a text is listened to), and two of them leave one line between them (a line is told from another by its key).
+
+   The two cases are the failing controls (they are red on v1.4.8):
+
+     9  connected; saves without a key and saves whose key is not a text, each of a page of its own, and a save in
+        order behind them. The queue is sent: each gets a key of its own, a UUID, written into what is stored
+        before any of them is sent; each reaches the core once under that key and the core keeps each page.
+    10  connected; two saves without a key and one whose key is a number, which the core refuses. Each is said to
+        be not saved and has a line of its own; "Got it" takes away the line it is pressed on, and only that one.
+
+   Behind them, what the two do not show:
+
+    11  not connected; saves without a key next to everything else a read of the queue changes (an entry that is
+        not a save, an address with a `user:password@` part) and a picture that is not a picture. One read writes
+        the queue once, with all of it; every read after it, in this worker and in a new one, writes nothing, and
+        each save has the key it got. Connected again, each goes out under the key that is stored, a selection
+        under its page's key and ":selection", and a save that ends as not saved has its line under its key.
+    12  connected; the write of the queue with its new keys fails. Nothing is sent, and what is stored is as it
+        was. The next time the queue is looked at, the save gets a key, the queue is written, and the save goes
+        out under the key that was written.
+
+   And two more, for what was settled on the ticket afterwards: a key that is an empty text is no key either, and
+   the lines that were left before this, under a key that is none, get one as well.
+
+    13  connected; two saves whose key is an empty text. Each gets a key of its own, written before it is sent,
+        and the core keeps each page. (Before: each went out under an empty head, the core refused it, and the
+        two left one line between them.)
+    14  lines left before, under no key, an empty key or a key that is not a text, and the options page shows
+        them. The extension is updated: the lines are written once, each with a key of its own; "Got it" takes
+        away the line it is pressed on, and only that one. (Before: "Got it" on such a line did nothing, and on
+        a line with an empty key it took away every line that had one.) */
+
+/** stands where an entry has no key at all */
+const ABSENT = Symbol('no key');
+/** Every kind of key that is not a text: [what it is, what stands as `key`]. Two have none, so that each of two
+    alike gets its own. */
+const NOT_KEYS = [
+  ['no key', ABSENT],
+  ['no key either', ABSENT],
+  ['null', null],
+  ['a number', 5],
+  ['true', true],
+  ['a record', {}],
+  ['a list', []],
+];
+/** an entry that has a request and `key` as the case gives it (made up) */
+const keyed = (key, request) => ({ ...(key === ABSENT ? {} : { key }), request, at: Date.now() - 2 * HOUR });
+/** a key as the extension makes one */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Keys as they are told apart here. A key that is a UUID is "a UUID, number n", by the order it is first met in:
+    the same UUID is the same words wherever it is met, and two UUIDs are never the same words. Any other key is
+    what it is. */
+const namer = () => {
+  const met = [];
+  return (key) => (typeof key === 'string' && UUID.test(key) ? `a UUID, number ${met.includes(key) ? met.indexOf(key) + 1 : met.push(key)}` : key);
+};
+/** What this worker does about the queue, in the order it does it, from here on: each write of the queue to what
+    is stored, noted when the write is done, with the keys of what was written; and each save it sends, noted when
+    it is handed to the network, with the key in its head. Gone with the worker. */
+const ORDER = () => {
+  if (globalThis.keOrder) return;
+  globalThis.keOrder = [];
+  const set = chrome.storage.local.set.bind(chrome.storage.local);
+  chrome.storage.local.set = async (items, ...rest) => {
+    const done = await set(items, ...rest);
+    if (items && typeof items === 'object' && Array.isArray(items.queue)) globalThis.keOrder.push(['written', items.queue.map((e) => (e && typeof e === 'object' ? (e.key ?? null) : null))]);
+    return done;
+  };
+  const send = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = (input, init) => {
+    const path = new URL(typeof input === 'string' ? input : input.url).pathname;
+    if (init?.method === 'POST' && path === '/v1/items') globalThis.keOrder.push(['sent', new Headers(init.headers ?? {}).get('Idempotency-Key')]);
+    return send(input, init);
+  };
+};
+
+/* ---------------------------------------------------------------- 9 */
+
+test('connected, and what is stored holds saves that have no key and saves whose key is not a text (null, a number, true, a record, a list), each of a page of its own, with a save in order behind them. The queue is sent: each of them gets a key of its own, a UUID, and the queue is written with those keys before any save is sent; each reaches the core once under the key it got and the core keeps each page; the save in order goes under the key it had; the queue is empty; nothing is said, no line is kept, nothing is thrown (extension#93)', T, async () => {
+  await fromTheStart();
+  const bad = NOT_KEYS.map(([, key], i) => keyed(key, { kind: 'link', url: `https://example.com/made-up-93-key-${i}`, title: `编造的一页 93-${i}`, entry: 'toolbar' }));
+  const good = aSave(9);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    await inWorker(ORDER);
+    await inWorker(() => void (globalThis.keOrder.length = 0));
+    const after = await sentAndLeft([...bad, good], good, from, 0);
+    const name = namer();
+    const order = (await inWorker(() => globalThis.keOrder)).map(([what, keys]) => [what, Array.isArray(keys) ? keys.map(name) : name(keys)]);
+    read = {
+      ...after,
+      order,
+      atCore: saves(from).map(([key, body]) => [name(key), body?.url ?? null]),
+      keptByCore: [...bad, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+    };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, saves without a key and saves whose key is not a text, sent, interface ${lang}: ${JSON.stringify(read)}`);
+  const keys = bad.map((_, i) => `a UUID, number ${i + 1}`);
+  assert.deepEqual(
+    read,
+    {
+      goodAtCore: 1,
+      stored: [],
+      thrown: [],
+      lines: [],
+      notified: 0,
+      mark: '',
+      order: [['written', [...keys, good.key]], ...keys.map((key) => ['sent', key]), ['sent', good.key], ['written', []]],
+      atCore: [...bad.map((e, i) => [keys[i], e.request.url]), [good.key, good.request.url]],
+      keptByCore: [...bad, good].map(() => 1),
+    },
+    'each save without a key that is a text gets a UUID of its own; the queue is written with those keys before the first save is sent; each reaches the core once under its key and the core keeps each page; the queue is empty; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 10 */
+
+test('connected, and what is stored holds two saves that have no key and one whose key is a number, each a link without an address, which the core refuses, with a save in order behind them. The queue is sent: each of the three is said to be not saved, once, and has a line of its own under the key it got; the options page shows the three lines; "Got it" is pressed on the second: that line is gone, from the page and from what is stored, and the other two are there, with the mark; it is pressed on the two that are left: no line is left and the mark is gone; nothing is thrown (extension#93)', T, async () => {
+  await fromTheStart();
+  const bad = [ABSENT, ABSENT, 5].map((key, i) => keyed(key, { kind: 'link', title: `编造的没有地址的一页 93-${i}`, entry: 'toolbar' }));
+  const titles = bad.map((e) => e.request.title);
+  const good = aSave(10);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    const after = await sentAndLeft([...bad, good], good, from, bad.length);
+    const name = namer();
+    const lines = async () => (await kept()).map((line) => [name(line.key ?? null), line.title ?? null]);
+    const afterSending = { ...after, lines: await lines(), sentences: await wouldNotify() };
+    options = await context.newPage();
+    await options.goto(OPTIONS());
+    await options.waitForLoadState();
+    const rows = () => options.locator('#not-saved-list li');
+    const shown = () => rows().evaluateAll((all) => all.map((row) => row.firstElementChild.textContent));
+    /** "Got it" on the line at this place, when there is one */
+    const gotIt = async (place) => {
+      if ((await rows().count()) > place) await rows().nth(place).locator('button').click({ timeout: 3000 }).catch(() => {});
+    };
+    const linesToBe = (n) => until(`${n} lines on the page and in what is stored`, async () => (await rows().count()) === n && (await kept()).length === n, 5000).catch(() => {});
+    await linesToBe(3);
+    const onThePage = await shown();
+    await gotIt(1);
+    await linesToBe(2);
+    const afterTheSecond = { shown: await shown(), lines: await lines(), mark: await mark() };
+    await gotIt(0);
+    await linesToBe(1);
+    await gotIt(0);
+    await linesToBe(0);
+    await until('no mark', async () => (await mark()) === '', 5000).catch(() => {});
+    read = { afterSending, onThePage, afterTheSecond, afterAll: { shown: await shown(), lines: await lines(), mark: await mark(), thrown: await thrown() } };
+  } finally {
+    await closeOptions();
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, two saves without a key and one whose key is a number, refused by the core, interface ${lang}: ${JSON.stringify(read)}`);
+  const own = titles.map((title, i) => [`a UUID, number ${i + 1}`, title]);
+  assert.deepEqual(
+    read,
+    {
+      afterSending: { goodAtCore: 1, stored: [], thrown: [], lines: own, notified: 3, mark: '!', sentences: bad.map(() => notSavedSays(MALFORMED())) },
+      onThePage: titles,
+      afterTheSecond: { shown: [titles[0], titles[2]], lines: [own[0], own[2]], mark: '!' },
+      afterAll: { shown: [], lines: [], mark: '', thrown: [] },
+    },
+    'each refused save has a line of its own under the key it got and is said once; "Got it" takes away the line it is pressed on and no other; with the last line the mark goes; nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 11 */
+
+/** a key as `namer` tells it, and the key of a selection's own save as its page's key and ":selection" */
+const withSelection = (name) => (key) => (typeof key === 'string' && key.endsWith(':selection') ? `${name(key.slice(0, -':selection'.length))}:selection` : name(key));
+
+test('not connected, and what is stored holds an entry that is not a save, a save without a key whose address has a `user:password@` part, a save with a key whose address has one, a save whose key is null and whose picture is not a picture, a page under its key, the same page once more without a key and with selected text, and a save in order. The browser starts: the queue is written once, with all of it: the entry that is not a save is left out, the part is out of both addresses, each of the three saves without a key that is a text has a UUID of its own, and everything else is as it was. The extension is updated, the browser starts again, the queue is looked at, a new worker starts: nothing more is written, and each save has the key it got. Connected again, the queue is sent: nothing is written before the first save goes out; each goes out under the key that is stored, the selection under its page`s key and ":selection"; the one with the picture is said to be not saved and has its line under its key; the part reaches nobody; nothing is thrown (extension#93)', T, async () => {
+  await fromTheStart();
+  const PART = 'someone:made-up-word@'; // made-up words: nobody's name and nobody's password
+  const at = Date.now() - 2 * HOUR;
+  const pageAt = 'https://example.com/made-up-93-page';
+  const noKeyWithPart = keyed(ABSENT, { kind: 'link', url: `https://${PART}example.com/made-up-93-a?step=2#part-3`, title: '编造的一页 93-a', entry: 'toolbar' });
+  const keyWithPart = { key: 'made-up-93-with-a-key', request: { kind: 'link', url: `https://${PART}example.com/made-up-93-b`, title: '编造的一页 93-b', entry: 'toolbar' }, at };
+  const badPicture = { ...keyed(null, { kind: 'image', url: 'https://example.com/made-up-93-picture', title: '编造的一张图 93', entry: 'context-menu' }), image: {} };
+  const page = { key: 'made-up-93-page-first', request: { kind: 'link', url: pageAt, title: '编造的一页 93-p', entry: 'toolbar' }, at };
+  const pageAgain = keyed(ABSENT, { kind: 'link', url: pageAt, title: '编造的一页 93-p', text: '编造的一段选中的字 93', entry: 'toolbar' });
+  const good = aSave(11);
+  const bare = (entry) => ({ ...entry, request: { ...entry.request, url: entry.request.url.replace(PART, '') } });
+  const from = backend.fake.state.requests.length;
+  const connection = await notConnected();
+  let read;
+  try {
+    await inWorker(() => {}); // awake, and its writes are counted
+    await seed({ queue: [5, noKeyWithPart, keyWithPart, badPicture, page, pageAgain, good] });
+    await sleep(300);
+    await forget();
+    const name = withSelection(namer());
+    /** the queue as it is stored, each key as it is told here */
+    const waiting = (queue) => (queue ?? []).map((e) => (e && typeof e === 'object' ? { ...e, key: name(e.key ?? null) } : e));
+    const before = await sets('queue');
+    await theBrowserStarts();
+    await until('the queue to be written', async () => (await written('queue')).length > 0, 6000).catch(() => {});
+    await sleep(500);
+    const asWritten = await stored('queue');
+    const atTheStart = { writes: (await sets('queue')) - before, changes: (await written('queue')).map(waiting), stored: waiting(asWritten) };
+    const same = async () => JSON.stringify(await stored('queue')) === JSON.stringify(asWritten);
+    await theExtensionIsUpdated();
+    await theBrowserStarts();
+    await wake();
+    await sleep(800);
+    const readAgain = { writes: (await sets('queue')) - before, changes: (await written('queue')).length, same: await same() };
+    await aNewWorker();
+    await theBrowserStarts();
+    await sleep(800);
+    const inANewWorker = { writes: await sets('queue'), changes: (await written('queue')).length, same: await same(), sent: saves(from), thrown: await thrown(), ...(await said()) };
+    await inWorker(ORDER);
+    await inWorker(() => void (globalThis.keOrder.length = 0));
+    await connection.again();
+    await wake();
+    await until('the save in order at the core', () => atCore(from, good.key) > 0, 8000).catch(() => {});
+    await until('what is said', async () => (await wouldNotify()).length >= 1, 6000).catch(() => {});
+    await sleep(500);
+    read = {
+      atTheStart,
+      readAgain,
+      inANewWorker,
+      sending: {
+        order: (await inWorker(() => globalThis.keOrder)).map(([what, keys]) => [what, Array.isArray(keys) ? keys.map(name) : name(keys)]),
+        atCore: saves(from).map(([key, body]) => [name(key), body?.kind ?? null, body?.url ?? null]),
+        keptByCore: [bare(noKeyWithPart), bare(keyWithPart), badPicture, page, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+        thePartWentOut: /someone|made-up-word/.test(JSON.stringify(heard(from))),
+        stored: await stored('queue'),
+        lines: timeless(await kept()).map((line) => ({ ...line, key: name(line.key ?? null) })),
+        sentences: await wouldNotify(),
+        mark: await mark(),
+        thrown: await thrown(),
+      },
+    };
+  } finally {
+    await connection.again();
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, saves without a key next to what else a read changes, read while not connected and then sent, interface ${lang}: ${JSON.stringify({ ...read, atTheStart: { ...read.atTheStart, changes: read.atTheStart.changes.map((queue) => queue.map((e) => [e?.key ?? null, e?.request?.url ?? null])), stored: read.atTheStart.stored.map((e) => [e?.key ?? null, e?.request?.url ?? null]) } })}`);
+  const [first, second, third] = [1, 2, 3].map((n) => `a UUID, number ${n}`);
+  const asItWaits = [{ ...bare(noKeyWithPart), key: first }, bare(keyWithPart), { ...badPicture, key: second }, page, { ...pageAgain, key: third }, good];
+  assert.deepEqual(
+    read.atTheStart,
+    { writes: 1, changes: [asItWaits], stored: asItWaits },
+    'one write, with all of it: the entry that is not a save is left out, the part is out of both addresses, each save without a key that is a text has a UUID of its own, everything else is as it was',
+  );
+  assert.deepEqual(
+    { readAgain: read.readAgain, inANewWorker: read.inANewWorker },
+    { readAgain: { writes: 1, changes: 1, same: true }, inANewWorker: { writes: 0, changes: 1, same: true, sent: [], thrown: [], ...NOTHING_SAID } },
+    'read again, in this worker and in a new one: nothing more is written and what is stored is what was written, so each save has the key it got; nothing is sent, said or thrown',
+  );
+  assert.deepEqual(
+    read.sending,
+    {
+      order: [['sent', first], ['sent', keyWithPart.key], ['sent', page.key], ['sent', third], ['sent', `${third}:selection`], ['sent', good.key], ['written', []]],
+      atCore: [
+        [first, 'link', bare(noKeyWithPart).request.url],
+        [keyWithPart.key, 'link', bare(keyWithPart).request.url],
+        [page.key, 'link', pageAt],
+        [third, 'link', pageAt],
+        [`${third}:selection`, 'text', pageAt],
+        [good.key, 'link', good.request.url],
+      ],
+      keptByCore: [1, 1, 0, 2, 1],
+      thePartWentOut: false,
+      stored: [],
+      lines: [{ key: second, title: badPicture.request.title, url: badPicture.request.url }],
+      sentences: [notSavedSays(MALFORMED())],
+      mark: '!',
+      thrown: [],
+    },
+    'nothing is written before the first save goes out; each goes out under the key that is stored, the selection under its page`s key and ":selection"; the core keeps each page once and the selected text; the one with the picture is said to be not saved and has its line under its key; nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 12 */
+
+/** The next writes of the queue by this worker fail, as many as `keFails` says: nothing is written, and what is
+    handed back is what a write that failed hands back. Noted in the order of `ORDER`, which is there before this.
+    Gone with the worker. */
+const FAILS = () => {
+  if (globalThis.keFails !== undefined) return;
+  globalThis.keFails = 0;
+  const set = chrome.storage.local.set.bind(chrome.storage.local);
+  chrome.storage.local.set = (items, ...rest) => {
+    if (globalThis.keFails > 0 && items && typeof items === 'object' && Array.isArray(items.queue)) {
+      globalThis.keFails -= 1;
+      globalThis.keOrder.push(['not written', items.queue.map((e) => (e && typeof e === 'object' ? (e.key ?? null) : null))]);
+      return Promise.reject(new Error('made up: the queue could not be written'));
+    }
+    return set(items, ...rest);
+  };
+};
+
+test('connected, and a save without a key waits in front of a save in order; the write of the queue with its new key fails. Nothing is sent, what is stored is what it was, and no line is kept and nothing is said; what the write threw is what is thrown. The queue is looked at again: the save gets a key, another one, the queue is written with it, and then the save goes out under the key that was written, once, and the save behind it; the queue is empty (extension#93)', T, async () => {
+  await fromTheStart();
+  const bad = keyed(ABSENT, { kind: 'link', url: 'https://example.com/made-up-93-not-written', title: '编造的一页 93-w', entry: 'toolbar' });
+  const good = aSave(12);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    await inWorker(ORDER);
+    await inWorker(FAILS);
+    await inWorker(() => {
+      globalThis.keOrder.length = 0;
+      globalThis.keFails = 1;
+    });
+    await seed({ queue: [bad, good] });
+    await wake();
+    await until('the write that fails', () => inWorker(() => globalThis.keOrder.length > 0), 6000).catch(() => {});
+    await sleep(800);
+    const name = namer();
+    const order = async () => (await inWorker(() => globalThis.keOrder)).map(([what, keys]) => [what, Array.isArray(keys) ? keys.map(name) : name(keys)]);
+    const notWritten = { order: await order(), sent: saves(from), stored: await stored('queue'), thrown: await thrown(), ...(await said()) };
+    await inWorker(() => void (globalThis.keThrown.length = 0));
+    await wake();
+    await until('the save in order at the core', () => atCore(from, good.key) > 0, 8000).catch(() => {});
+    await sleep(500);
+    const lookedAtAgain = {
+      order: (await order()).slice(notWritten.order.length),
+      atCore: saves(from).map(([key, body]) => [name(key), body?.url ?? null]),
+      keptByCore: [bad, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+      stored: await stored('queue'),
+      thrown: await thrown(),
+      ...(await said()),
+    };
+    read = { notWritten, lookedAtAgain };
+  } finally {
+    await quietly(() => inWorker(() => void (globalThis.keFails = 0)));
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, the write of the queue with its new key fails, interface ${lang}: ${JSON.stringify(read)}`);
+  const [first, second] = [1, 2].map((n) => `a UUID, number ${n}`);
+  assert.deepEqual(
+    read,
+    {
+      notWritten: { order: [['not written', [first, good.key]]], sent: [], stored: [bad, good], thrown: ['Error: made up: the queue could not be written'], ...NOTHING_SAID },
+      lookedAtAgain: {
+        order: [['written', [second, good.key]], ['sent', second], ['sent', good.key], ['written', []]],
+        atCore: [[second, bad.request.url], [good.key, good.request.url]],
+        keptByCore: [1, 1],
+        stored: [],
+        thrown: [],
+        ...NOTHING_SAID,
+      },
+    },
+    'the write fails: nothing is sent and what is stored is what it was; looked at again: the save has another key, the queue is written with it, and the save goes out under that key, once',
+  );
+});
+
+/* ---------------------------------------------------------------- 13 */
+
+test('connected, and what is stored holds two saves whose key is an empty text, each of a page of its own, with a save in order behind them. The queue is sent: each of the two gets a key of its own, a UUID, and the queue is written with those keys before any save is sent; each reaches the core once under the key it got and the core keeps each page; the save in order goes under the key it had; the queue is empty; nothing is said, no line is kept, nothing is thrown (extension#93)', T, async () => {
+  await fromTheStart();
+  const bad = [0, 1].map((i) => keyed('', { kind: 'link', url: `https://example.com/made-up-93-empty-key-${i}`, title: `编造的一页 93-e${i}`, entry: 'toolbar' }));
+  const good = aSave(13);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    await inWorker(ORDER);
+    await inWorker(() => void (globalThis.keOrder.length = 0));
+    const after = await sentAndLeft([...bad, good], good, from, 0);
+    const name = namer();
+    const order = (await inWorker(() => globalThis.keOrder)).map(([what, keys]) => [what, Array.isArray(keys) ? keys.map(name) : name(keys)]);
+    read = {
+      ...after,
+      order,
+      atCore: saves(from).map(([key, body]) => [name(key), body?.url ?? null]),
+      keptByCore: [...bad, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+    };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, two saves whose key is an empty text, sent, interface ${lang}: ${JSON.stringify(read)}`);
+  const keys = bad.map((_, i) => `a UUID, number ${i + 1}`);
+  assert.deepEqual(
+    read,
+    {
+      goodAtCore: 1,
+      stored: [],
+      thrown: [],
+      lines: [],
+      notified: 0,
+      mark: '',
+      order: [['written', [...keys, good.key]], ...keys.map((key) => ['sent', key]), ['sent', good.key], ['written', []]],
+      atCore: [...bad.map((e, i) => [keys[i], e.request.url]), [good.key, good.request.url]],
+      keptByCore: [1, 1, 1],
+    },
+    'each save whose key is an empty text gets a UUID of its own; the queue is written with those keys before the first save is sent; each reaches the core once under its key and the core keeps each page; the queue is empty; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 14 */
+
+/** Every kind of key a line can have been left under that is no key: none, an empty text, or what is not a text.
+    Two have none and two an empty text, so that each of two alike gets its own. */
+const NOT_LINE_KEYS = [ABSENT, ABSENT, '', '', null, 5, true, {}, []];
+
+test('lines that were left before, under no key, an empty key or a key that is not a text, with a line under a key in order behind them, and the options page is open and shows them. The extension is updated: the lines are written once, each of those with a key of its own, a UUID, and everything else of every line as it was; the page shows the same lines; when the browser starts and the extension is updated once more, nothing more is written. "Got it" is pressed on the second line: that line is gone, from the page and from what is stored, and no other; on the second of the two that had an empty key: that one is gone and the first of them is there; then on each line that is left: no line is left and the mark is gone; nothing is thrown (extension#93)', T, async () => {
+  await fromTheStart();
+  const at = Date.now() - HOUR;
+  const bad = NOT_LINE_KEYS.map((key, i) => ({ ...(key === ABSENT ? {} : { key }), title: `编造的没存进去的一页 93-${i}`, url: `https://example.com/made-up-93-line-${i}`, at: at + i }));
+  const inOrder = { key: 'made-up-93-line-in-order', title: '编造的没存进去的一页 93-in-order', url: 'https://example.com/made-up-93-line-in-order', at: at + 100 };
+  const all = [...bad, inOrder];
+  let read;
+  try {
+    await inWorker(() => {}); // awake, and its writes are counted
+    await seed({ notSaved: all });
+    await until('the mark', async () => (await mark()) === '!', 5000).catch(() => {});
+    options = await context.newPage();
+    await options.goto(OPTIONS());
+    await options.waitForLoadState();
+    const rows = () => options.locator('#not-saved-list li');
+    const shown = () => rows().evaluateAll((list) => list.map((row) => row.firstElementChild.textContent));
+    await until('the lines on the page', async () => (await rows().count()) === all.length, 8000).catch(() => {});
+    await forget();
+    const before = await sets('notSaved');
+    const name = namer();
+    await theExtensionIsUpdated();
+    await until('every line to have a key', async () => (await kept()).every((line) => typeof line.key === 'string' && line.key !== ''), 4000).catch(() => {});
+    await sleep(500);
+    const asWritten = await kept();
+    const updated = { writes: (await sets('notSaved')) - before, changes: (await written('notSaved')).length, lines: asWritten.map((line) => ({ ...line, key: name(line.key ?? null) })), shown: await shown() };
+    await theBrowserStarts();
+    await theExtensionIsUpdated();
+    await sleep(800);
+    const readAgain = { writes: (await sets('notSaved')) - before, changes: (await written('notSaved')).length, same: JSON.stringify(await kept()) === JSON.stringify(asWritten) };
+    /** "Got it" on the line at this place, when there is one */
+    const gotIt = async (place) => {
+      if ((await rows().count()) > place) await rows().nth(place).locator('button').click({ timeout: 3000 }).catch(() => {});
+    };
+    const linesToBe = (n) => until(`${n} lines on the page and in what is stored`, async () => (await rows().count()) === n && (await kept()).length === n, 3000).catch(() => {});
+    const titles = async () => ({ shown: await shown(), kept: (await kept()).map((line) => line.title ?? null), mark: await mark() });
+    await gotIt(1);
+    await linesToBe(all.length - 1);
+    const afterTheSecond = await titles();
+    await gotIt(2); // in front of it now: the first of the two without a key, and the first of the two with an empty key
+    await linesToBe(all.length - 2);
+    const afterTheEmpty = await titles();
+    for (let left = all.length - 2; left > 0; left--) {
+      await gotIt(0);
+      await linesToBe(left - 1);
+    }
+    await until('no mark', async () => (await mark()) === '', 4000).catch(() => {});
+    read = { updated, readAgain, afterTheSecond, afterTheEmpty, afterAll: { ...(await titles()), thrown: await thrown() } };
+  } finally {
+    await closeOptions();
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, lines left under no key, an empty key or a key that is not a text, interface ${lang}: ${JSON.stringify({ ...read, updated: { ...read.updated, lines: read.updated.lines.map((line) => line.key) } })}`);
+  const titles = all.map((line) => line.title);
+  const without = (...places) => titles.filter((_, i) => !places.includes(i));
+  assert.deepEqual(
+    read,
+    {
+      updated: { writes: 1, changes: 1, lines: [...bad.map((line, i) => ({ ...line, key: `a UUID, number ${i + 1}` })), inOrder], shown: titles },
+      readAgain: { writes: 1, changes: 1, same: true },
+      afterTheSecond: { shown: without(1), kept: without(1), mark: '!' },
+      afterTheEmpty: { shown: without(1, 3), kept: without(1, 3), mark: '!' },
+      afterAll: { shown: [], kept: [], mark: '', thrown: [] },
+    },
+    'the lines are written once, each that had no key with a UUID of its own and everything else as it was; read again, nothing more is written; "Got it" takes away the line it is pressed on and no other; with the last line the mark goes; nothing is thrown',
+  );
+});

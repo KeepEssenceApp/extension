@@ -262,9 +262,13 @@ test('the worker: a press becomes a save in one place, with its address without 
   assert.equal(background.split('bareRequest(').length - 1, 1, 'and the part is taken out there');
   /* the queue: one place reads it, through the library, and writes what it got when that is another list */
   const withQueue = background.slice(background.indexOf('function withQueue<T>('), background.indexOf('/** Puts one save in the queue.'));
-  assert.ok(withQueue.includes("    const { queue = [] } = await read('queue');\n    const out = await change(bareQueue(queue));\n    if (out.queue !== queue) await write({ queue: out.queue });\n"), 'read as it is to wait; written when that is not what is stored');
+  /* extension#93: what is read is then given its keys (lib/key.ts, `keyed`, of the queue as it is to wait), and when a
+     key was given it is written at once, before `change`; after `change`, what is compared is what is stored by then
+     (tests/unit/queue-entry-key.test.ts) */
+  assert.ok(withQueue.includes("    const { queue = [] } = await read('queue');\n    const bared = bareQueue(queue);\n    const waiting = keyed(bared, newKey);\n    const given = waiting !== bared;\n    if (given) await write({ queue: waiting });\n    const out = await change(waiting);\n    if (out.queue !== (given ? waiting : queue)) await write({ queue: out.queue });\n"), 'read as it is to wait; written when that is not what is stored');
   assert.equal(background.split("read('queue')").length - 1, 1, 'the worker reads the queue in that one place');
-  assert.equal(background.split('write({ queue').length - 1, 1, 'and writes it there');
+  assert.equal(background.split('write({ queue').length - 1, 2, 'and writes it there: at once when a key was given, and what `change` handed back');
+  assert.equal(withQueue.split('write({ queue').length - 1, 2, 'both of them in `withQueue`');
   assert.equal(background.split('bareQueue(').length - 1, 1);
   /* reading it and doing nothing else */
   assert.ok(background.includes('\nconst tidyQueue = (): Promise<void> => withQueue(async (queue) => ({ queue, value: undefined })).catch(() => {});\n'));
