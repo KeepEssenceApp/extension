@@ -152,13 +152,6 @@ const word = (key, sub) => inWorker(([k, s]) => chrome.i18n.getMessage(k, s), [k
    asked. It also notes every change of the stored queue and of the stored lines the browser tells of, whole. */
 async function standAside() {
   aside = await context.newPage();
-  /* extension#95, A FAILING CONTROL, red on purpose, in this commit only. The order is the one this file had: the page
-     that stands aside is opened before the options page of the first start is there. The page waits, blank and in
-     front, until it is told that the options page is on its way into it and has been answered, and goes to the
-     manifest at that moment: what happened by itself once in CI (run 52058463241), made to happen every time. Told
-     of nothing within ten seconds, the control could not be made here, and says so in words of its own */
-  const told = await Promise.race([new Promise((ok) => aside.once('response', (r) => ok(r.url()))), sleep(10000).then(() => null)]);
-  if (!told) throw new Error('extension#95, the failing control could not be made: the new page was told of no page on its way into it within 10 s');
   await aside.goto(`chrome-extension://${id}/manifest.json`);
   await aside.evaluate(() => {
     window.keChanges = { queue: [], notSaved: [] };
@@ -303,9 +296,15 @@ before(async () => {
   site = await startSite();
   profile = mkdtempSync(join(tmpdir(), 'ke-ext81-'));
   ({ context, id } = await launch(join(root, 'dist-test'), profile));
+  /* extension#95: the page the browser opens by itself when the extension is installed is waited for first, until it
+     is there and has loaded, as options-shown-again.test.mjs, options-queue-change.test.mjs and
+     queued-selection.test.mjs do; only then is the page that stands aside opened. The browser opens that options
+     page in the page that is in front when that page is still blank: a page of ours that was opened before it was
+     taken for it, and its going to the manifest then ended, once, as "Navigation to …/manifest.json is interrupted
+     by another navigation to …/options.html". The options page is not used: this file opens its own */
+  const first = await until('the options page of the first start', () => context.pages().find((p) => p.url().startsWith(OPTIONS())));
+  await first.waitForLoadState();
   await standAside();
-  /* the page the browser opens by itself when the extension is installed is not used: this file opens its own */
-  await until('the options page of the first start', () => context.pages().find((p) => p.url().startsWith(OPTIONS())), 4000).catch(() => null);
   await closeOptions();
   await openOptions();
   lang = await inWorker(() => chrome.i18n.getMessage('lang'));
