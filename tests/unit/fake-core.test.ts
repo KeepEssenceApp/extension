@@ -191,3 +191,63 @@ test('a text saved again is a duplicate by its words, wherever it came from; a l
   const other = await save({ kind: 'text', text: `${words} And one more sentence.` }, 'made-up-key-3904');
   assert.deepEqual([other.status, other.data.status], [201, 'saved']);
 });
+
+/* extension#41: the switch the browser cases use for a save that the core took and whose answer never arrived. */
+test('for the tests: an answer can be held back after the save was written; a client that is gone by then gets nothing, and the same key is answered the first answer, with one item', async () => {
+  const before = await items();
+  const request = { kind: 'text', text: 'A made-up sentence that is held back.', url: 'https://example.org/a-made-up-page-for-the-held-answer' };
+  let release = () => {};
+  const held: unknown[] = [];
+  core.state.holdAnswer = (r) => (held.push(r), new Promise<void>((ok) => (release = ok)));
+  const gone = new AbortController();
+  const first = fetch(`${url}/v1/items`, { method: 'POST', signal: gone.signal, headers: { Authorization: `Bearer ${MANAGE_CREDENTIAL}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'made-up-key-0201' }, body: JSON.stringify(request) }).then((r) => r.status, () => 'no answer');
+  for (let i = 0; i < 200 && !held.length; i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.deepEqual(held, [request], 'it is the save that is held');
+  assert.equal(await items(), before + 1, 'written before the answer is sent');
+  gone.abort(); // the client goes away without its answer
+  assert.equal(await first, 'no answer');
+  core.state.holdAnswer = null;
+  release();
+  const again = await call('POST', '/v1/items', request, { 'Idempotency-Key': 'made-up-key-0201' });
+  assert.equal(again.status, 201, 'the first answer: saved');
+  assert.equal(await items(), before + 1, 'one item');
+});
+
+/* extension#41: the selection's own save goes out under the page's key with ":selection" after it. At the core these
+   are two keys. Each keeps its own first answer; neither is answered from the other's, and neither keeps the other
+   from being taken. */
+test('two keys of which one begins with the other are two keys: the page\'s answer is kept under the page\'s and the text\'s under the text\'s; sent again, in any order, each is answered its own first answer, and one item is written', async () => {
+  const key = 'made-up-key-4101';
+  const address = 'https://example.org/a-made-up-page-for-the-two-keys';
+  const words = 'A made-up paragraph for the two keys.';
+  const page = { kind: 'link', url: address, text: words };
+  const text = { kind: 'text', text: words, url: address };
+  const save = (body: unknown, k: string) => call('POST', '/v1/items', body, { 'Idempotency-Key': k });
+  assert.equal((await save({ kind: 'link', url: address }, 'made-up-key-4100')).status, 201, 'the page was saved before, from somewhere else');
+  const before = await items();
+
+  const page1 = await save(page, key);
+  assert.deepEqual([page1.status, page1.data.status], [200, 'duplicate'], 'the page: already saved');
+  const text1 = await save(text, `${key}:selection`);
+  assert.deepEqual([text1.status, text1.data.status], [201, 'saved'], 'the page\'s answer under the page\'s key does not keep the text from being taken under its own');
+  assert.notEqual(text1.data.item_id, page1.data.item_id);
+  assert.equal(await items(), before + 1);
+
+  /* again, the text first this time: each is answered from its own record */
+  const text2 = await save(text, `${key}:selection`);
+  const page2 = await save(page, key);
+  const text3 = await save(text, `${key}:selection`);
+  assert.deepEqual([text2, text3], [text1, text1], 'the text: its first answer, saved, with its own item');
+  assert.deepEqual(page2, page1, 'the page: its first answer, with the page\'s item');
+  assert.equal(await items(), before + 1, 'one item more, however often the two are sent');
+
+  /* the answers above came from the keys, not from the words: the same words under a key the core has not seen are
+     told "it was there" */
+  const other = await save(text, 'made-up-key-4102');
+  assert.deepEqual([other.status, other.data.status, other.data.item_id], [200, 'duplicate', text1.data.item_id]);
+  assert.equal(await items(), before + 1);
+
+  /* what the core keeps: one record for each of the two keys */
+  const kept = [...core.state.idempotency.keys()].map((k: string) => k.split(' ').at(-1)!).filter((k) => k.startsWith(key)).sort();
+  assert.deepEqual(kept, [key, `${key}:selection`]);
+});
