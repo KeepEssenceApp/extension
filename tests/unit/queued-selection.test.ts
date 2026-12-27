@@ -612,3 +612,107 @@ test('a page under a key no request can be made with never comes here: the read 
     assert.equal(carried(`${withoutItsEnds(key)}:selection`), false, `${what}: nor with the key without its ends and ":selection"`);
   }
 });
+
+/* ---------------------------------------------------------------- extension#103: a page's key that goes out as no key at all */
+
+/* Of a key that is nothing but tabs, blanks, line feeds and carriage returns the head carries nothing: the page's
+   request is made, under a head without a key, and the core refuses it (400, `idempotency_key_required`). The
+   page ended as not saved, and its selected text was never sent: it is sent only after the page was answered
+   "already saved". Read as the worker reads the queue, such a page has a new key before it is sent (lib/key.ts,
+   `keyed`), and its selection goes out under that key and ":selection" (`selectionLeft`, which did not change). */
+import { keyed } from '../../src/lib/key.ts';
+
+/** the keys that were measured in a browser on the ticket: [what it is, the key] */
+const NOTHING_LEFT: [what: string, key: string][] = [
+  ['a blank', ' '],
+  ['a line feed', '\n'],
+  ['a blank, a line feed and a blank', ' \n '],
+  ['a tab', '\t'],
+  ['a carriage return and a line feed', '\r\n'],
+];
+/** what the core says to a save whose head carries no key (the contract's code; the sentence is the fake core's) */
+const NO_KEY = refused(400, 'idempotency_key_required', 'The Idempotency-Key header is missing.');
+/** The worker's `send` as far as the key goes, in front of a core of these cases that wants a key as the core
+    does: no request with a key none can be made with; a save whose head carries nothing is refused; any other
+    reaches the core under its key as the head carries it. */
+const toACoreThatWantsAKey = (c: ReturnType<typeof core>) => async (e: PendingSave): Promise<Answer> =>
+  !carried(e.key) ? refused(0) : asTheHeadCarries(e.key) === '' ? (c.requests.push({ key: '', kind: e.request.kind }), NO_KEY) : c.send({ ...e, key: asTheHeadCarries(e.key) });
+const lookAtACoreThatWantsAKey = (queue: PendingSave[], c: ReturnType<typeof core>) => flush(queue, (entry) => replay(entry, toACoreThatWantsAKey(c)), () => 0);
+/** keys as the worker makes them, handed out in order (made up) */
+const K103 = (n: number) => `00000000-0000-4000-8000-0000000103${String(n).padStart(2, '0')}`;
+const handsOut = () => {
+  let n = 0;
+  return () => K103(++n);
+};
+/** stands where no key is to be made */
+const noKey = (): string => assert.fail('a key was made where none was to be');
+/** a page of its own, with words of its own selected on it (made up) */
+const page103 = (key: string, n: number, words = true): PendingSave => ({
+  key,
+  request: { kind: 'link', url: `https://example.com/made-up-103-${n}`, title: `A made-up page 103-${n}`, ...(words ? { text: `Made-up words 103-${n}.` } : {}), entry: 'toolbar' },
+  at: 1000 + n,
+});
+
+test('through the queue: a page the core has already, with selected text, under a key that is nothing but tabs, blanks, line feeds and carriage returns, in front of a save. Read as the worker reads the queue, the page has a new key: it goes out under it and is answered "already saved", its selection goes out under that key and ":selection" and is saved, and the save behind them goes out; nothing waits and nothing is refused. Read from what was written and sent again, as a press whose answer was lost is: every request under the same two keys, and the core keeps one text. As it was stored, the page went out under a head without a key, was refused, and its selection was never sent (extension#103)', async () => {
+  assert.equal(NOTHING_LEFT.length, 5);
+  for (const [what, key] of NOTHING_LEFT) {
+    assert.equal(carried(key), true, `${what}: a request is made with it`);
+    assert.equal(asTheHeadCarries(key), '', `${what}: and the head carries nothing of it`);
+    const stored = [page(key), plainPage('behind-it-0103')];
+    const before = JSON.stringify(stored);
+    const waiting = keyed(bareQueue(stored), handsOut());
+    assert.deepEqual(waiting, [{ ...page(key), key: K103(1) }, stored[1]], `${what}: the page has a new key, everything else of it is what it was, and the save behind it is the record it was`);
+    assert.equal(waiting[1], stored[1], what);
+    assert.equal(JSON.stringify(stored), before, `${what}: the list that was stored is as it was`);
+    const c = core(() => null, { byWords: false }); // a text is told apart by its key alone: a key that changed would be a second text
+    c.items.push({ kind: 'link', url: PAGE });
+    const r = await lookAtACoreThatWantsAKey(waiting, c);
+    assert.deepEqual(r, { sent: 2, remaining: [], rejected: [], stopped: 'empty' }, `${what}: the page with its selection and the save behind it are done, nothing waits and nothing is refused`);
+    assert.deepEqual(c.requests, [{ key: K103(1), kind: 'link' }, { key: `${K103(1)}:selection`, kind: 'text' }, { key: 'behind-it-0103', kind: 'link' }], what);
+    assert.deepEqual(c.heard, [[K103(1), 'duplicate'], [`${K103(1)}:selection`, 'saved'], ['behind-it-0103', 'duplicate']], what);
+    assert.deepEqual(texts(c), [{ kind: 'text', text: WORDS, url: PAGE, title: TITLE, entry: 'toolbar' }], `${what}: the selected text is at the core`);
+    /* the same press, read from what was written and sent again, three times: no key is made, the same keys go out */
+    for (let again = 0; again < 3; again++) {
+      const kept = JSON.parse(JSON.stringify([waiting[0]])) as PendingSave[];
+      const read = keyed(bareQueue(kept), noKey);
+      assert.equal(read, kept, `${what}: read again, the list it was`);
+      assert.deepEqual(await lookAtACoreThatWantsAKey(read, c), { sent: 1, remaining: [], rejected: [], stopped: 'empty' }, what);
+    }
+    assert.deepEqual([...new Set(c.requests.map((x) => x.key))].sort(), [K103(1), `${K103(1)}:selection`, 'behind-it-0103'].sort(), `${what}: every request under the same keys`);
+    assert.equal(texts(c).length, 1, `${what}: one text`);
+    /* as it was stored: under a head without a key the page is refused, and its selection is never sent */
+    const was = core(() => null, { byWords: false });
+    was.items.push({ kind: 'link', url: PAGE });
+    const old = await lookAtACoreThatWantsAKey(bareQueue(stored), was);
+    assert.deepEqual(old, { sent: 1, remaining: [], rejected: [{ entry: stored[0], reason: 'The Idempotency-Key header is missing.' }], stopped: 'empty' }, `${what}: as it was stored, the page is refused`);
+    assert.deepEqual(was.requests, [{ key: '', kind: 'link' }, { key: 'behind-it-0103', kind: 'link' }], `${what}: and its selection is not sent`);
+    assert.equal(texts(was).length, 0, what);
+  }
+});
+
+test('through the queue: pages under keys that are nothing but tabs, blanks, line feeds and carriage returns, two of them under the same one, some with selected text on a page the core has already and some without on a page it has not, in front of a save. Read as the worker reads the queue, each has a key of its own; each page goes out under its key, each selection under its own page\'s key and ":selection", so no two share a key; the core keeps each page it had not and each selected text, once; nothing waits and nothing is refused (extension#103)', async () => {
+  const stored = [page103(' ', 0), page103('\n', 1, false), page103(' ', 2), page103(' \n ', 3, false), page103('\t', 4), page103('\r\n', 5), plainPage('behind-it-0103')];
+  const waiting = keyed(bareQueue(stored), handsOut());
+  assert.deepEqual(waiting.map((e) => e.key), [K103(1), K103(2), K103(3), K103(4), K103(5), K103(6), 'behind-it-0103'], 'a key each, in the order of the queue, and the save in order under its own');
+  assert.deepEqual(waiting.map(({ key: _, ...rest }) => rest), stored.map(({ key: _, ...rest }) => rest), 'everything else of each is what it was');
+  const c = core(() => null, { byWords: false });
+  for (const n of [0, 2, 4, 5]) c.items.push({ kind: 'link', url: `https://example.com/made-up-103-${n}` });
+  const r = await lookAtACoreThatWantsAKey(waiting, c);
+  assert.deepEqual(r, { sent: 7, remaining: [], rejected: [], stopped: 'empty' });
+  assert.deepEqual(c.requests, [
+    { key: K103(1), kind: 'link' },
+    { key: `${K103(1)}:selection`, kind: 'text' },
+    { key: K103(2), kind: 'link' },
+    { key: K103(3), kind: 'link' },
+    { key: `${K103(3)}:selection`, kind: 'text' },
+    { key: K103(4), kind: 'link' },
+    { key: K103(5), kind: 'link' },
+    { key: `${K103(5)}:selection`, kind: 'text' },
+    { key: K103(6), kind: 'link' },
+    { key: `${K103(6)}:selection`, kind: 'text' },
+    { key: 'behind-it-0103', kind: 'link' },
+  ]);
+  assert.equal(new Set(c.requests.map((x) => x.key)).size, c.requests.length, 'no two requests under the same key');
+  assert.deepEqual(texts(c).map((i) => i.text), [0, 2, 4, 5].map((n) => `Made-up words 103-${n}.`), 'each selected text, once');
+  assert.deepEqual(c.items.filter((i) => i.kind === 'link').map((i) => i.url).sort(), [...[0, 1, 2, 3, 4, 5].map((n) => `https://example.com/made-up-103-${n}`), PAGE].sort(), 'each page, once: the two the core had not are there now, and so is the page of the save behind them');
+});

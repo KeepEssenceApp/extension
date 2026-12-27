@@ -1572,3 +1572,316 @@ test('this browser is asked, in a worker that is a new one, what it makes of a k
     'the head, the head of the request and the key the core hears are the key without the tabs, blanks, line feeds and carriage returns at its ends; a no-break space and a next-line character stay where they are',
   );
 });
+
+/* ================================================================ extension#103: a save whose key goes out as no key at all
+
+   The key of a save goes out as the head `Idempotency-Key`, and the browser takes the tabs, blanks, line feeds
+   and carriage returns off both ends of it. Of a key that is made of nothing else, nothing is left: the request is
+   made, under a head that carries no key. The core refuses a save without a key (400,
+   `idempotency_key_required`). v1.4.11 sent it so: the save ended as not saved, with its line, its notification
+   and the mark; and when it was a page with selected text that the core has already, the text was never sent,
+   because it is sent only after the page was answered "already saved". The extension never writes such a key; it
+   is for what is stored all the same.
+
+   No key ever reached the core with such a save, so the core has nothing under it. The save is given a new key
+   when the queue is read, as a save without a key and one under an empty key are (extension#93), and the queue
+   is written before it goes out. The browser is asked what the head carries of the key: a key that has anything
+   else in it (a no-break space too, which `trim` would take off) is left as it is, whatever the core makes of
+   it; and so is a line that was left under such a key, which is never sent.
+
+   The first two cases are the failing controls (they are red on v1.4.11):
+
+    22  connected; pages the core has already, each with selected text, each under a key that is nothing but
+        tabs, blanks, line feeds and carriage returns (two of them under the same one), in front of a save in
+        order; what the worker does is noted in the order it does it. The queue is sent: it is written with a
+        UUID for each page before any save goes out; each page goes out under its UUID and is answered "already
+        saved"; its selection goes out under that UUID and ":selection" and the core keeps the text; the save
+        in order reaches the core; the queue is empty; nothing is said.
+    23  not connected; saves under such keys, each of a page the core does not have, without selected text, in
+        front of a save in order. The browser starts: the queue is written once, with a UUID for each. Read
+        again, in this worker and in a new one: nothing more is written. Connected again, the queue is sent:
+        nothing is written before the first save goes out, each goes out under the key that is stored, and the
+        core keeps each page.
+
+   Behind them, what the two do not show:
+
+    24  lines that were left under such keys are not written, and are the records they were after a line was
+        added to them; saves under keys that only look as empty (no-break spaces; a key in order between
+        blanks and line breaks) go out under the key that is stored, as the head carries it, and nothing is
+        written before the first goes out; the one under a single no-break space the core refuses, and it has
+        its line under that key.
+    25  this browser is asked what it makes of such keys: of a key that is nothing but tabs, blanks, line
+        feeds and carriage returns the head carries nothing, a request is made, and the core hears an empty
+        key; of a no-break space and of a next-line character it carries all. */
+
+/** Keys that are nothing but tabs, blanks, line feeds and carriage returns: [what it is, the key]. The first five
+    are the ones that were measured on the ticket; the sixth is the first once more, so that two saves under the
+    same such key are there. */
+const NOTHING_BUT_ENDS = [
+  ['a blank', ' '],
+  ['a line feed', '\n'],
+  ['a blank, a line feed and a blank', ' \n '],
+  ['a tab', '\t'],
+  ['a carriage return and a line feed', '\r\n'],
+  ['a blank, once more', ' '],
+];
+/** what the fake core says to a save whose head carries no key it takes */
+const NO_KEY = () => ({ zh: '缺少 Idempotency-Key。', en: 'The Idempotency-Key header is missing.' })[lang];
+
+/* ---------------------------------------------------------------- 22 */
+
+test('connected, and what is stored holds pages the core has already, each with selected text and each under a key that is nothing but tabs, blanks, line feeds and carriage returns (two of them under the same one), with a save in order behind them; what the worker does is noted in the order it does it. The queue is sent: the queue is written with a key of its own for each page, a UUID, before any save is sent; each page goes out once under the key it got and is answered "already saved"; its selected text goes out once under that key and ":selection", and the core keeps each text once; the save in order reaches the core once under the key it had; then the queue is written empty; nothing is said, no line is kept, nothing is thrown (extension#103)', T, async () => {
+  await fromTheStart();
+  const pages = NOTHING_BUT_ENDS.map(([, key], i) => ({ key, url: `https://example.com/made-up-103-has-${i}`, title: `编造的一页 103-has-${i}`, words: `编造的选中文字 103-${i}` }));
+  const before = pages.map((p, i) => ({ key: `made-up-103-before-${i}`, request: { kind: 'link', url: p.url, title: p.title, entry: 'toolbar' }, at: Date.now() - 3 * HOUR }));
+  const from0 = backend.fake.state.requests.length;
+  const first = await sentAndLeft(before, before.at(-1), from0, 0);
+  assert.deepEqual(
+    [first.stored, first.thrown, saves(from0).map(([key]) => key), pages.map((p) => backend.fake.state.items.filter((i) => i.request.url === p.url).map((i) => i.request.kind))],
+    [[], [], before.map((e) => e.key), pages.map(() => ['link'])],
+    'before the case: the core has each page, once, as a link',
+  );
+  const again = pages.map((p) => ({ key: p.key, request: { kind: 'link', url: p.url, title: p.title, text: p.words, entry: 'toolbar' }, at: Date.now() - 2 * HOUR }));
+  const good = aSave(22);
+  await forget();
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    await inWorker(ORDER);
+    await inWorker(() => void (globalThis.keOrder.length = 0));
+    const after = await sentAndLeft([...again, good], good, from, 0);
+    const name = withSelection(namer());
+    const order = (await inWorker(() => globalThis.keOrder)).map(([what, keys]) => [what, Array.isArray(keys) ? keys.map(name) : name(keys)]);
+    read = {
+      ...after,
+      order,
+      atCore: saves(from).map(([key, body]) => [name(key), body?.kind ?? null, body?.url ?? null]),
+      keptByCore: pages.map((p) => backend.fake.state.items.filter((i) => i.request.url === p.url).map((i) => [i.request.kind, i.request.text ?? null])),
+    };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, pages the core has, with selected text, under keys that are nothing but tabs, blanks, line feeds and carriage returns, sent, in the order the worker did it, interface ${lang}: ${JSON.stringify(read)}`);
+  const keys = pages.map((_, i) => `a UUID, number ${i + 1}`);
+  assert.deepEqual(
+    read,
+    {
+      goodAtCore: 1,
+      stored: [],
+      thrown: [],
+      lines: [],
+      notified: 0,
+      mark: '',
+      order: [['written', [...keys, good.key]], ...keys.flatMap((key) => [['sent', key], ['sent', `${key}:selection`]]), ['sent', good.key], ['written', []]],
+      atCore: [...pages.flatMap((p, i) => [[keys[i], 'link', p.url], [`${keys[i]}:selection`, 'text', p.url]]), [good.key, 'link', good.request.url]],
+      keptByCore: pages.map((p) => [['link', null], ['text', p.words]]),
+    },
+    'the queue is written with a UUID of its own for each page before the first save is sent; each page goes out under the key it got and its selection under that key and ":selection"; the core keeps each text once; the save behind them reaches the core; the queue is empty; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 23 */
+
+test('not connected, and what is stored holds saves under keys that are nothing but tabs, blanks, line feeds and carriage returns (two of them under the same one), each of a page of its own that the core does not have, without selected text, with a save in order behind them. The browser starts: the queue is written once, each of them with a key of its own, a UUID, and everything else of it as it was. The extension is updated, the browser starts again, the queue is looked at, a new worker starts: nothing more is written, and each save has the key it got. Connected again, the queue is sent: nothing is written before the first save goes out; each goes out once under the key that is stored and the core keeps each page; the save in order goes under the key it had; the queue is written once, empty; nothing is said, no line is kept, nothing is thrown (extension#103)', T, async () => {
+  await fromTheStart();
+  const bad = NOTHING_BUT_ENDS.map(([, key], i) => keyed(key, { kind: 'link', url: `https://example.com/made-up-103-new-${i}`, title: `编造的一页 103-new-${i}`, entry: 'toolbar' }));
+  const good = aSave(23);
+  const from = backend.fake.state.requests.length;
+  const connection = await notConnected();
+  let read;
+  try {
+    await inWorker(() => {}); // awake, and its writes are counted
+    await seed({ queue: [...bad, good] });
+    await sleep(300);
+    await forget();
+    const name = namer();
+    /** the queue as it is stored, each key as it is told here */
+    const waiting = (queue) => (queue ?? []).map((e) => (e && typeof e === 'object' ? { ...e, key: name(e.key ?? null) } : e));
+    const before = await sets('queue');
+    await theBrowserStarts();
+    await until('the queue to be written', async () => (await written('queue')).length > 0, 6000).catch(() => {});
+    await sleep(500);
+    const asWritten = await stored('queue');
+    const atTheStart = { writes: (await sets('queue')) - before, changes: (await written('queue')).map(waiting), stored: waiting(asWritten) };
+    const same = async () => JSON.stringify(await stored('queue')) === JSON.stringify(asWritten);
+    await theExtensionIsUpdated();
+    await theBrowserStarts();
+    await wake();
+    await sleep(800);
+    const readAgain = { writes: (await sets('queue')) - before, changes: (await written('queue')).length, same: await same() };
+    await aNewWorker();
+    await theBrowserStarts();
+    await sleep(800);
+    const inANewWorker = { writes: await sets('queue'), changes: (await written('queue')).length, same: await same(), sent: saves(from), thrown: await thrown(), ...(await said()) };
+    await inWorker(ORDER);
+    await inWorker(() => void (globalThis.keOrder.length = 0));
+    await connection.again();
+    await wake();
+    await until('the save in order at the core', () => atCore(from, good.key) > 0, 8000).catch(() => {});
+    await sleep(500);
+    read = {
+      atTheStart,
+      readAgain,
+      inANewWorker,
+      sending: {
+        order: (await inWorker(() => globalThis.keOrder)).map(([what, keys]) => [what, Array.isArray(keys) ? keys.map(name) : name(keys)]),
+        atCore: saves(from).map(([key, body]) => [name(key), body?.kind ?? null, body?.url ?? null]),
+        keptByCore: [...bad, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+        stored: await stored('queue'),
+        thrown: await thrown(),
+        ...(await said()),
+      },
+    };
+  } finally {
+    await connection.again();
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, saves under keys that are nothing but tabs, blanks, line feeds and carriage returns, read while not connected and then sent, interface ${lang}: ${JSON.stringify({ ...read, atTheStart: { ...read.atTheStart, changes: read.atTheStart.changes.map((queue) => queue.map((e) => e?.key ?? null)), stored: read.atTheStart.stored.map((e) => e?.key ?? null) } })}`);
+  const keys = bad.map((_, i) => `a UUID, number ${i + 1}`);
+  const asItWaits = [...bad.map((e, i) => ({ ...e, key: keys[i] })), good];
+  assert.deepEqual(
+    read.atTheStart,
+    { writes: 1, changes: [asItWaits], stored: asItWaits },
+    'one write: each save under such a key has a UUID of its own, everything else of it is as it was, and the save in order is as it was',
+  );
+  assert.deepEqual(
+    { readAgain: read.readAgain, inANewWorker: read.inANewWorker },
+    { readAgain: { writes: 1, changes: 1, same: true }, inANewWorker: { writes: 0, changes: 1, same: true, sent: [], thrown: [], ...NOTHING_SAID } },
+    'read again, in this worker and in a new one: nothing more is written and what is stored is what was written, so each save has the key it got; nothing is sent, said or thrown',
+  );
+  assert.deepEqual(
+    read.sending,
+    {
+      order: [...keys.map((key) => ['sent', key]), ['sent', good.key], ['written', []]],
+      atCore: [...bad.map((e, i) => [keys[i], 'link', e.request.url]), [good.key, 'link', good.request.url]],
+      keptByCore: [...bad, good].map(() => 1),
+      stored: [],
+      thrown: [],
+      ...NOTHING_SAID,
+    },
+    'nothing is written before the first save goes out; each goes out once under the key that is stored and the core keeps each page; the queue is empty; nothing is said and nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 24 */
+
+/** Keys that only look as empty: [what it is, the key, what the head carries of it]. A request is made with each,
+    and the head carries something. The last is one the fake core does not take (shorter than eight). */
+const LOOKS_EMPTY = [
+  ['eight no-break spaces', '\u00a0'.repeat(8), '\u00a0'.repeat(8)],
+  ['nine no-break spaces between two blanks', ` ${'\u00a0'.repeat(9)} `, '\u00a0'.repeat(9)],
+  ['a key in order between tabs, blanks, line feeds and carriage returns', ' \t\r\nmade-up-103-in-order\n\r\t ', 'made-up-103-in-order'],
+  ['one no-break space', '\u00a0', '\u00a0'],
+];
+
+test('connected, and what is stored holds lines that were left under keys that are nothing but tabs, blanks, line feeds and carriage returns, and saves under keys that only look as empty (eight no-break spaces; nine of them between two blanks; a key in order between tabs, blanks, line feeds and carriage returns; one no-break space), each of a page of its own, with a save in order behind them. The extension is updated and the browser starts: the lines are not written. The queue is sent: nothing is written before the first save goes out; each goes out once under the key that is stored, as the head carries it, and the core keeps the page of each key it takes; the one under one no-break space the core refuses: it is said to be not saved, once, and has its line under the key it had, behind the lines that were there, which are the records they were; the queue is written once, empty; nothing is thrown (extension#103)', T, async () => {
+  await fromTheStart();
+  const at = Date.now() - HOUR;
+  const lines = NOTHING_BUT_ENDS.slice(0, 5).map(([, key], i) => ({ key, title: `编造的没存进去的一页 103-${i}`, url: `https://example.com/made-up-103-line-${i}`, at: at + i }));
+  const bad = LOOKS_EMPTY.map(([, key], i) => keyed(key, { kind: 'link', url: `https://example.com/made-up-103-looks-empty-${i}`, title: `编造的一页 103-looks-empty-${i}`, entry: 'toolbar' }));
+  const carried = LOOKS_EMPTY.map(([, , asCarried]) => asCarried);
+  const good = aSave(24);
+  const from = backend.fake.state.requests.length;
+  let read;
+  try {
+    await inWorker(() => {}); // awake, and its writes are counted
+    await seed({ notSaved: lines });
+    await until('the mark', async () => (await mark()) === '!', 5000).catch(() => {});
+    await forget();
+    const before = await sets('notSaved');
+    await theExtensionIsUpdated();
+    await theBrowserStarts();
+    await sleep(800);
+    const updated = { writes: (await sets('notSaved')) - before, changes: (await written('notSaved')).length, kept: await kept() };
+    await inWorker(ORDER);
+    await inWorker(() => void (globalThis.keOrder.length = 0));
+    const after = await sentAndLeft([...bad, good], good, from, 1);
+    read = {
+      updated,
+      sending: {
+        ...after,
+        order: await inWorker(() => globalThis.keOrder),
+        atCore: saves(from).map(([key, body]) => [key, body?.url ?? null]),
+        keptByCore: [...bad, good].map((e) => backend.fake.state.items.filter((i) => i.request.url === e.request.url).length),
+        written: (await written('queue')).map((queue) => (queue ?? []).map((e) => e?.key ?? null)),
+        kept: timeless(await kept()),
+        sentences: await wouldNotify(),
+      },
+    };
+  } finally {
+    await quietly(() => inWorker(() => chrome.storage.local.remove(['queue', 'notSaved'])));
+  }
+  console.log(`# found, lines under keys that are nothing but tabs, blanks, line feeds and carriage returns, and saves under keys that only look as empty, interface ${lang}: ${JSON.stringify(read)}`);
+  const refused = bad.at(-1);
+  assert.deepEqual(
+    read,
+    {
+      updated: { writes: 0, changes: 0, kept: lines },
+      sending: {
+        goodAtCore: 1,
+        stored: [],
+        thrown: [],
+        lines: [...lines.map((line) => line.key), refused.key],
+        notified: 1,
+        mark: '!',
+        order: [...carried.map((key) => ['sent', key]), ['sent', good.key], ['written', []]],
+        atCore: [...bad.map((e, i) => [carried[i], e.request.url]), [good.key, good.request.url]],
+        keptByCore: [1, 1, 1, 0, 1],
+        written: [[...bad.map((e) => e.key), good.key], []],
+        kept: [...timeless(lines), { key: refused.key, title: refused.request.title, url: refused.request.url }],
+        sentences: [notSavedSays(NO_KEY())],
+      },
+    },
+    'a line under such a key is not written and is the record it was; a save under a key that only looks as empty goes out under the key that is stored, as the head carries it, and nothing is written before the first goes out; the one the core refuses has its line under the key it had; nothing is thrown',
+  );
+});
+
+/* ---------------------------------------------------------------- 25 */
+
+/** What this browser makes of a key that is nothing but tabs, blanks, line feeds and carriage returns, and of one
+    that only looks as empty: [what it is, the text, what the head carries of it]. A request is made with each. */
+const NOTHING_OR_SOMETHING = [
+  ...NOTHING_BUT_ENDS.slice(0, 5).map(([what, key]) => [what, key, '']),
+  ['three blanks', '   ', ''],
+  ['all four, there and back', '\t \r\n\n\r \t', ''],
+  ['one no-break space (U+00A0)', '\u00a0', '\u00a0'],
+  ['eight no-break spaces', '\u00a0'.repeat(8), '\u00a0'.repeat(8)],
+  ['a no-break space between two blanks', ' \u00a0 ', '\u00a0'],
+  ['a no-break space between two line feeds', '\n\u00a0\n', '\u00a0'],
+  ['a next line (U+0085)', '\u0085', '\u0085'],
+  ['a key in order between all four', ' \t\r\nmade-up-103-asked\n\r\t ', 'made-up-103-asked'],
+];
+
+test('this browser is asked, in a worker that is a new one, what it makes of a key that is nothing but tabs, blanks, line feeds and carriage returns, and of a key that only looks as empty, as the head `Idempotency-Key`: with each a head and a request are made and `fetch` is answered; of the first kind the head, the head of the request and the key the core hears are an empty text; of a no-break space and of a next-line character they are the key as it is, alone or with the tabs, blanks, line feeds and carriage returns around it taken off, which `trim` would not leave (extension#103)', T, async () => {
+  await fromTheStart();
+  await inANewWorker();
+  const from = backend.fake.state.requests.length;
+  const asked = await inWorker(
+    async ([address, all]) => {
+      const out = [];
+      for (let i = 0; i < all.length; i++) {
+        const key = all[i];
+        const head = new Headers([['Idempotency-Key', key]]).get('Idempotency-Key');
+        const request = new Request(address, { method: 'POST', headers: { 'Idempotency-Key': key } }).headers.get('Idempotency-Key');
+        const answered = await fetch(address, { method: 'POST', headers: { 'Idempotency-Key': key, 'Content-Type': 'application/json' }, body: JSON.stringify({ asked: i }) }).then(() => true, () => false);
+        out.push([head, request, answered, key.trim()]);
+      }
+      return out;
+    },
+    [`${backend.url}/v1/items`, NOTHING_OR_SOMETHING.map(([, key]) => key)],
+  );
+  await sleep(300);
+  const heardOfThem = saves(from);
+  const read = NOTHING_OR_SOMETHING.map((_, i) => [...asked[i], heardOfThem.filter(([, body]) => body?.asked === i).map(([key]) => key)]);
+  console.log(`# found, this browser asked about keys that are nothing but tabs, blanks, line feeds and carriage returns, and keys that only look as empty, ${context.browser()?.version() ?? ''}: ${JSON.stringify(read)}`);
+  assert.deepEqual(
+    read,
+    NOTHING_OR_SOMETHING.map(([, key, asCarried]) => [asCarried, asCarried, true, key.trim(), [asCarried]]),
+    'of a key that is nothing but tabs, blanks, line feeds and carriage returns the head, the head of the request and the key the core hears are an empty text; a no-break space and a next-line character stay',
+  );
+  assert.deepEqual(
+    NOTHING_OR_SOMETHING.filter(([, key, asCarried]) => key.trim() === '' && asCarried !== '').map(([what]) => what),
+    ['one no-break space (U+00A0)', 'eight no-break spaces', 'a no-break space between two blanks', 'a no-break space between two line feeds'],
+    'of these four `trim` leaves nothing and the head carries something: `trim` is not what the browser does',
+  );
+});
