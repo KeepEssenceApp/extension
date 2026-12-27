@@ -877,4 +877,11 @@ test('the worker gives the keys in the one place that reads the queue, to the qu
      between a slash with a star and a star with a slash, as in the count above; none of the others in the file names
      them, and one that did would be counted */
   assert.equal(queue.replace(/\/\*[\s\S]*?\*\//g, '').match(/\b(?:asCarried|carried)\b/g)?.length, 4, 'the two names stand four times in its code: in that line and in `keyOfSelection`, two each');
+  /* extension#106: nor does it ask them through `keyOfSelection` anywhere else. Without its comments that name stands
+     twice in the file: where it is made and in `selectionLeft`, both held letter for letter above. Asked through it
+     in another place (which entries are one, which is taken in, under which key one is sent again, which is refused,
+     which is counted as sent), neither of the two names is written again and the count above stays four, but this
+     name stands a third time. The comments are taken out as in the two counts above, and one of the others that
+     named it would be counted */
+  assert.equal(queue.replace(/\/\*[\s\S]*?\*\//g, '').match(/\bkeyOfSelection\b/g)?.length, 2, '`keyOfSelection` stands twice in its code: where it is made and in `selectionLeft`');
 });
