@@ -3,6 +3,7 @@
    Nothing the user saved is shown here or anywhere in this extension. A save that ended without
    being saved has a line here, with the title and the address of its page, until "Got it" is
    pressed on it (extension#31), for seven days at the most (extension#73). */
+import { savesOf } from './lib/address.ts';
 import * as api from './lib/api.ts';
 import { howLines } from './lib/how.ts';
 import { deviceName, serverOrigin } from './lib/items.ts';
@@ -329,14 +330,15 @@ $('server-save').addEventListener('click', () => {
     address; and by the listener for what is stored (at the end of this file), which reads the two by themselves,
     when the queue changed and neither of those did. */
 function queueSays(stored: Pick<Stored, 'credential' | 'queue'>): void {
-  const waiting = stored.queue?.length ?? 0;
+  const waits = savesOf(stored.queue); // extension#85: an entry that is not a save does not wait and is not counted
+  const waiting = waits.length;
   /* extension#39. Not connected, and something waits: a press before connecting put it in the queue and opened this
      page. It is said at the top of the card, under its title, in the size of the body, so that it is what a person
      sees first: the press did not save yet, and connecting is what saves it. */
   show($('waiting-line'), !stored.credential && waiting ? t('opt_queued_connect', String(waiting)) : null);
   /* Connected: the small line at the bottom of the card, as it was. "once you are online and connected" is said only
      when that is what the queue waits for. */
-  show($('queued-line'), stored.credential && waiting ? t(waitsForCore(stored.queue) ? 'opt_queued_busy' : 'opt_queued', String(waiting)) : null);
+  show($('queued-line'), stored.credential && waiting ? t(waitsForCore(waits) ? 'opt_queued_busy' : 'opt_queued', String(waiting)) : null);
 }
 
 /* ---------------------------------------------------------------- start */

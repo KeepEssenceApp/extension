@@ -767,13 +767,16 @@ test('a change of the queue is followed with what the page says about the saves 
   assert.deepEqual([...queue.matchAll(/\bread\(([^)]*)\)/g)].map((m) => m[1]), ["'credential', 'queue'"]);
   assert.ok(!/\binit\b|\bwrite\(|\bremove\(|sendMessage|startConnecting|serverAddress|mayReach|codeState|\bview\(|\bcurrent\b|\battempt\b|\bapi\.|\$\(|\bshow\(/.test(queue), queue);
 
-  /* the one function: what it is handed, and its three lines (the comments between them left out) */
+  /* the one function: what it is handed, and its four lines (the comments between them left out).
+     extension#85: it counts the saves in what is stored (lib/address.ts, `savesOf`), and asks of those what they
+     wait for; before, it counted every entry of what is stored and asked of that */
   const says = /\nfunction queueSays\(stored: Pick<Stored, 'credential' \| 'queue'>\): void \{\n[\s\S]*?\n\}\n/.exec(options)?.[0] ?? '';
   assert.deepEqual(says.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => l.trim()), [
     "function queueSays(stored: Pick<Stored, 'credential' | 'queue'>): void {",
-    '  const waiting = stored.queue?.length ?? 0;',
+    '  const waits = savesOf(stored.queue); // extension#85: an entry that is not a save does not wait and is not counted',
+    '  const waiting = waits.length;',
     "  show($('waiting-line'), !stored.credential && waiting ? t('opt_queued_connect', String(waiting)) : null);",
-    "  show($('queued-line'), stored.credential && waiting ? t(waitsForCore(stored.queue) ? 'opt_queued_busy' : 'opt_queued', String(waiting)) : null);",
+    "  show($('queued-line'), stored.credential && waiting ? t(waitsForCore(waits) ? 'opt_queued_busy' : 'opt_queued', String(waiting)) : null);",
     '}',
   ]);
   assert.ok(!/\bread\(|\bwrite\(|\bremove\(|storage|sendMessage|\binit\b|startConnecting/.test(says), 'the function is handed what is stored: it reads nothing, writes nothing, sends nothing and starts nothing');
@@ -791,8 +794,8 @@ test('a change of the queue is followed with what the page says about the saves 
     assert.equal(says.split(name).length - 1, 1, `${name} in the function`);
   }
   /* nothing else on the page comes from the queue: what is stored of it is looked into in that function alone */
-  assert.equal(options.split('stored.queue').length - 1, 2, 'how many wait, and what they wait for');
-  assert.equal(says.split('stored.queue').length - 1, 2, 'both in the function');
+  assert.equal(options.split('stored.queue').length - 1, 1, 'handed to the one function that picks the saves out of it (extension#85)');
+  assert.equal(says.split('stored.queue').length - 1, 1, 'in the function');
   assert.ok(!/stored\.queue|\bwaiting\b/.test(init), '`init` itself takes nothing from the queue any more');
   /* the name of the stored queue in the script: read when the page is opened (with the rest), dropped with the
      lines when the address is changed, asked about and read in the listener, and in what the function is handed */
