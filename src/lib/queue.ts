@@ -1,6 +1,7 @@
 /* Saves that have not reached the core yet: the browser was offline, it is not connected, or the core could
    not answer just now. Pure: the caller keeps the list in chrome.storage.local. */
-import type { PendingSave } from './types.ts';
+import { selectionOf } from './items.ts';
+import type { PendingSave, SaveResult } from './types.ts';
 
 export const QUEUE_MAX_ITEMS = 100;
 /** chrome.storage.local holds about 10 MB; leave room for the rest. */
@@ -106,6 +107,27 @@ export function afterBusy(entry: PendingSave, now: number): PendingSave | null {
   return times >= BUSY_GIVE_UP_AT ? null : { ...entry, busy: { times, until: now + BUSY_WAIT_MS } };
 }
 
+/* ---------------------------------------------------------------- the selection of a page that was saved before */
+
+/** What is put after the key of a page's save to make the key of its selection's own save (`selectionLeft`). */
+export const SELECTION_KEY = ':selection';
+
+/** extension#39, extension#41. The button and the key save the page with the selection in it. A page that was saved
+    before is answered "already saved" and the core adds nothing of that request, the selection neither. The
+    selection is then saved by itself: this is that save, or null when there is none to make (the page was saved
+    just now, with the selection in it; or the save is not a page with a selection).
+    This is the one place that decides it, for a press that is answered at once (background.ts, `deliver`) and for
+    a save that waited in the queue and is sent again (`replay`).
+    Its key is the page's key and `SELECTION_KEY` after it, and nothing else goes into it. The page's key is made
+    when the button is pressed and never changes when the page is sent again, so however often one press is sent,
+    its selection goes out under one key, and the core keeps one item for a key (it answers the first answer again
+    for seven days). A press made again has a new key, and so has its selection. A key is a UUID, 36 characters;
+    with what is put after it, 46: the contract takes 8 to 128. */
+export function selectionLeft(page: PendingSave, answer: SaveResult): PendingSave | null {
+  const request = answer.status === 'duplicate' ? selectionOf(page.request) : null;
+  return request ? { key: `${page.key}${SELECTION_KEY}`, request, at: page.at } : null;
+}
+
 /* ---------------------------------------------------------------- sending what waits */
 
 export type SendOutcome =
@@ -127,6 +149,28 @@ export interface FlushReport {
   stopped: 'empty' | 'later' | 'unauthorized';
   /** With `stopped: 'later'`, when the first save left is waiting out the core's two minutes: the time it may go again. */
   notBefore?: number;
+}
+
+/** What came back for one save that was sent: the core's answer, or what ended the attempt (`Refusal`) with the
+    reason to show if it comes to saying that it was not saved. */
+export type Answer = { kind: 'answered'; result: SaveResult } | ({ kind: 'refused'; reason: string } & Refusal);
+
+/** extension#41. One queued save is sent again. When it is a page with a selection and the core answers "already
+    saved", the selection is sent after it, by itself (`selectionLeft`), and the queued save is done only when that
+    one was answered too. Until then it stays in the queue as it is, by the queue's own rules (`onReplay`, `flush`):
+    the next time, the page goes out again under its key, is answered the same, and the selection goes out again
+    under its own. So whatever happens between the two (no answer, a busy core, a worker that is stopped), nothing
+    is lost and nothing is saved twice. A selection that the core refuses ends the queued save as any refusal does.
+    When the selection was answered, nothing is said, whatever the answer was: a queued save that is answered is
+    silent, and nobody pressed anything now, so no page is looked at (decided on extension#41). The text is in
+    "Today". */
+export async function replay(entry: PendingSave, send: (e: PendingSave) => Promise<Answer>): Promise<SendOutcome> {
+  const page = await send(entry);
+  if (page.kind !== 'answered') return onReplay(page, page.reason);
+  const selection = selectionLeft(entry, page.result);
+  if (!selection) return { kind: 'done' };
+  const own = await send(selection);
+  return own.kind === 'answered' ? { kind: 'done' } : onReplay(own, own.reason);
 }
 
 /** Sends the queue oldest first. Stops at the first save that cannot go out now, so order is kept: a save that waits
