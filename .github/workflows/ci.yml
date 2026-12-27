@@ -95,7 +95,8 @@ jobs:
       - name: the case files of this part
         run: |
           set -o pipefail
-          node dev/e2e-parts.mjs ${{ matrix.part }} ${{ strategy.job-total }} | tee e2e-files.txt
+          # CONTROL B of extension#88 (red on purpose; the next commit puts this back): one case file is left out.
+          node dev/e2e-parts.mjs ${{ matrix.part }} ${{ strategy.job-total }} | grep -v -x -F 'tests/e2e/online.test.mjs' | tee e2e-files.txt
       # What `npm run test:e2e` does, with the files of this part in the place of all of them
       # (tests/unit/e2e-parts.test.ts holds the two together).
       - name: browser cases
