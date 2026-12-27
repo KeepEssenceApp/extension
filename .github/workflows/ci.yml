@@ -71,12 +71,13 @@ jobs:
   # the number of parts is `strategy.job-total`, how many entries the list has.
   # The check that must pass is the job `browser` below, not these.
   browser-part:
+    # CONTROL E of extension#88 (red on purpose; the next commit puts this back): the parts are not run.
+    if: false
     runs-on: ubuntu-latest
     # Worked out from the log of that run on main: the cases of the longest of five parts take about
     # 3 min 20 s, and what comes before the cases (checkout, npm ci, Chromium) about 25 s. Ten minutes
     # is more than twice that, and a part that hangs is stopped after ten minutes, not twenty.
-    # CONTROL D of extension#88 (red on purpose; the next commit puts this back): one minute, so that the parts run out of time.
-    timeout-minutes: 1
+    timeout-minutes: 10
     strategy:
       # A part that fails does not stop the others: a run shows every case that is red, as the one job did.
       fail-fast: false
