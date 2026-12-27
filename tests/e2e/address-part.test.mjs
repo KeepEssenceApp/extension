@@ -152,6 +152,13 @@ const word = (key, sub) => inWorker(([k, s]) => chrome.i18n.getMessage(k, s), [k
    asked. It also notes every change of the stored queue and of the stored lines the browser tells of, whole. */
 async function standAside() {
   aside = await context.newPage();
+  /* extension#95, A FAILING CONTROL, red on purpose, in this commit only. The order is the one this file had: the page
+     that stands aside is opened before the options page of the first start is there. The page waits, blank and in
+     front, until it is told that the options page is on its way into it and has been answered, and goes to the
+     manifest at that moment: what happened by itself once in CI (run 52058463241), made to happen every time. Told
+     of nothing within ten seconds, the control could not be made here, and says so in words of its own */
+  const told = await Promise.race([new Promise((ok) => aside.once('response', (r) => ok(r.url()))), sleep(10000).then(() => null)]);
+  if (!told) throw new Error('extension#95, the failing control could not be made: the new page was told of no page on its way into it within 10 s');
   await aside.goto(`chrome-extension://${id}/manifest.json`);
   await aside.evaluate(() => {
     window.keChanges = { queue: [], notSaved: [] };
