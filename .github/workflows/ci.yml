@@ -71,7 +71,6 @@ jobs:
   # the number of parts is `strategy.job-total`, how many entries the list has.
   # The check that must pass is the job `browser` below, not these.
   browser-part:
-    # CONTROL F of extension#88, done again (not green on purpose; the next commit takes this line out): this run is cancelled by hand while the parts run.
     runs-on: ubuntu-latest
     # Worked out from the log of that run on main: the cases of the longest of five parts take about
     # 3 min 20 s, and what comes before the cases (checkout, npm ci, Chromium) about 25 s. Ten minutes
