@@ -235,7 +235,11 @@ test('a 2xx that is not the core\'s, to a save just pressed: it waits in the que
   assert.deepEqual(onDirect(pressed, { status: 502, code: '', at: 'save' }, NOW), { then: 'queue', entry: { ...pressed, reached: true } });
 });
 
-test('a 2xx that is not the core\'s, to a queued save that is sent again: it stays in the queue, the ones behind it too, and nothing is reported (extension#29)', async () => {
+/* extension#109. `flush` is handed no way to ask whether the core can be reached here (no `coreReached`), so
+   nothing shows that it can: the whole queue stops at the first save, as it did before extension#33, and that is
+   what this case holds. With the core's own answer to that question the save is passed over and the one behind it
+   is sent (tests/unit/passed-over.test.ts). */
+test('a 2xx that is not the core\'s, to a queued save that is sent again at a look that is given no way to ask whether the core can be reached: it stays in the queue, the ones behind it too, and nothing is reported (extension#29)', async () => {
   const behind: PendingSave = { key: 'key-000002', request: { kind: 'link', url: 'https://example.com/b' }, at: 1 };
   for (const [what, answer] of Object.entries(NOT_THE_CORE)) {
     const sent: string[] = [];
