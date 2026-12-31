@@ -59,6 +59,9 @@ const lang = () => langOf(chrome.i18n.getMessage('lang'));
 
 const META_FRESH_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 20000;
+/** extension#30. The one alarm this extension sets: its name, and how far ahead it is set (`wakeLater`). */
+const WAKE = 'ke-queue';
+const WAKE_MS = 30000;
 const RAW_IMAGE_MAX = 25 * 1024 * 1024;
 const ASK_MS = 45000;
 
@@ -270,7 +273,51 @@ function retryLater(notBefore?: number): void {
   clearTimeout(retry);
   const wait = notBefore === undefined ? RETRY_MS : Math.min(RETRY_MS, Math.max(notBefore - Date.now(), 0) + 250);
   retry = setTimeout(() => void flushQueue(), wait);
+  wakeLater();
 }
+
+/** extension#30. The timer above goes with the worker: once the browser had stopped the worker, nothing looked at
+    the queue until something else started one (a press, the options page, the browser starting). So wherever that
+    timer is set an alarm is set too, under one name, WAKE_MS ahead; set again, it takes the place of the one before.
+    The alarm does one thing: the browser starts a worker for it. A worker that starts looks at the queue, as it
+    always did (the last lines of this file), and that look is the alarm's look. The listener (further down, with
+    the other listeners) does nothing: a look of its own beside that one would send a save that still waits twice
+    in a row. What a look decides, what it says and what it counts are what they were (extension#33, extension#110).
+    WAKE_MS is more than RETRY_MS on purpose. While the worker is awake its own timer comes first, and the look it
+    starts sets the alarm again from then (here) or takes it away (`wakeNoMore`): the alarm does not fire, and
+    nothing is looked at or sent that was not before. Thirty seconds is also what both pages of the browser's
+    documentation allow (the page about alarms: at most once a second; the page about the worker's life: no less
+    than thirty seconds, from Chrome 120), and the one time that was measured (set with `when`, the alarm started
+    a stopped worker about 10 ms after its time, 3 runs of 3). Here the thirty seconds are counted by the browser,
+    from when it is asked (`delayInMinutes`), not from this worker's clock.
+    Without an alarm (the browser gives none) nothing is lost: the timer, and whatever starts the worker next, are
+    what is left, as before. */
+function wakeLater(): void {
+  try {
+    void chrome.alarms.create(WAKE, { delayInMinutes: WAKE_MS / 60000 }).catch(() => {});
+  } catch {
+    /* no alarm */
+  }
+}
+
+/** extension#30. Nothing waits: the alarm is taken away. */
+function wakeNoMore(): void {
+  try {
+    void chrome.alarms.clear(WAKE).catch(() => {});
+  } catch {
+    /* there was none */
+  }
+}
+
+/** extension#30. An alarm does not outlast the browser: set before the browser was closed, it was gone when the
+    browser was open again and never fired (measured, 4 runs of 4), and the browser's documentation says it goes when
+    the extension is updated. So when the browser starts, and when the extension is installed or updated, it is set
+    again if something waits. The queue is read where it always is (`withQueue`), and nothing of it is changed. */
+const wakeAgain = (): Promise<void> =>
+  withQueue(async (queue) => {
+    if (queue.length) wakeLater();
+    return { queue, value: undefined };
+  }).catch(() => {});
 
 /** The core still answered 409 at the sixth try, ten minutes or more after the first: the save is given up. What is
     said is this extension's own sentence, not what came with the 409 (that is about the request and its key). It
@@ -307,7 +354,8 @@ function withLines(change: (lines: NotSaved[]) => NotSaved[]): Promise<void> {
 /** extension#73. The lines that have been there seven days are taken out of what is stored, and nothing else is
     changed (`withLines`). Nothing is said: no sentence, no mark of its own, no notification. When the last line
     goes this way, the "!" goes with it, as it does whenever the stored lines change (`standing`, below). There is
-    no timer for it (the worker does not live that long, and the extension asks for no permission to be woken):
+    no timer for it (the worker does not live that long, and the one alarm the extension sets is the queue's:
+    extension#30):
     it is done when the worker starts, when the browser starts, when the extension is installed or updated, when
     the options page has read a line that is to go, and with every other change of the lines. */
 const tidy = (): Promise<void> => withLines((kept) => kept).catch(() => {});
@@ -402,6 +450,8 @@ async function flushQueue(): Promise<void> {
     if (coreSaveAt !== undefined) await coreSavedAt(coreSaveAt);
     return { queue: r.remaining, value: r };
   });
+  /* extension#30: nothing waits any more (the queue was empty, or this look sent the last of it): no alarm */
+  if (!report || !report.remaining.length) wakeNoMore();
   if (!report) return;
   for (const x of report.rejected) await ended(x, server);
   if (report.stopped === 'unauthorized') await remove('credential', 'device');
@@ -697,13 +747,19 @@ chrome.runtime.onInstalled.addListener((details) => {
   void menus();
   void tidy(); // extension#73: a new version reads the lines an older one kept
   void tidyQueue(); // extension#81: and the queue an older one kept
+  void wakeAgain(); // extension#30: and what waits has its alarm again
   if (details.reason === 'install') void chrome.runtime.openOptionsPage(); // first use: connecting starts there
 });
 chrome.runtime.onStartup.addListener(() => {
   void menus();
   void tidy(); // extension#73: every time the browser starts
   void tidyQueue(); // extension#81
+  void wakeAgain(); // extension#30
 });
+/* extension#30: the alarm (`wakeLater`). Nothing is done here: a worker the browser had stopped has been started for
+   it, and looks at the queue as every worker that starts does (the last lines of this file). The listener has to be
+   here all the same, put there as the worker starts: it is what the browser starts a worker for. */
+chrome.alarms?.onAlarm.addListener(() => {});
 chrome.action.onClicked.addListener((tab) => void pressed(tab, 'toolbar'));
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'save-page') void pressed(tab, 'shortcut');

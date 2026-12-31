@@ -194,9 +194,9 @@ test('the mark: "!" for the whole button while a line is left, put back when the
   assert.ok(background.includes("else if (m?.type === 'ke-seen' && typeof m.key === 'string') {"));
 });
 
-test('no new permission: the manifest asks for what it asked for before (extension#31)', () => {
+test('no new permission for the lines: the manifest asks for what it asked for before, and for `alarms` since extension#30, which is for the saves that wait to be sent (extension#31)', () => {
   const manifest = JSON.parse(read('manifest.json')) as Record<string, unknown>;
-  assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'contextMenus', 'storage', 'notifications']);
+  assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'contextMenus', 'storage', 'notifications', 'alarms']);
   assert.deepEqual(manifest.host_permissions, ['https://keepessence.app/*']);
   assert.deepEqual(manifest.optional_host_permissions, ['https://*/*', 'http://*/*']);
   assert.equal(manifest.optional_permissions, undefined);
@@ -633,8 +633,9 @@ test('the worker: whenever it reads the lines it reads them as they are to be ke
   assert.equal(background.split('void tidy();').length - 1, 4, 'those four places');
   /* every other change of the lines goes through the same reading: a line added, a line taken away */
   assert.equal(background.split('withLines(').length - 1, 4, 'declared, and called for a line added, a line taken away, and the lines taken out');
-  /* no permission to be woken is asked for, and nothing waits seven days */
-  assert.ok(!/alarms/.test(background) && !/alarms/.test(read('manifest.json')));
+  /* nothing waits seven days, and no alarm is set for the lines. extension#30: the extension has one alarm since
+     then, for the saves that wait to be sent (tests/unit/wake-alarm.test.ts); taking the lines out sets none */
+  assert.ok(!/chrome\.alarms|wakeLater|wakeNoMore|wakeAgain/.test(quiet));
 });
 
 test('the options page: it shows the lines as they are to be kept now, asks the worker to take out what is not to be kept (it never writes the lines itself), and looks again, the same way, when it is shown again (extension#73)', () => {

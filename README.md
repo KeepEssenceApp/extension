@@ -81,6 +81,7 @@ npm run build      # 生成 dist/ 和 keepessence-extension-<版本>.zip
 | `contextMenus` | 右键菜单里的四项 |
 | `storage` | 存 KeepEssence 地址、这个浏览器的名称和凭据、从核心取来的共用规则、排着队的条目，以及没存进去的那几条的标题和地址（你点了「知道了」就删，最多留 7 天） |
 | `notifications` | 只在页面放不了那句话的时候用 |
+| `alarms` | 排着队的条目过一会儿自己再送一次，不用你再按 |
 | `https://keepessence.app/*` | 只和你的 KeepEssence 说话。改成自己架设的地址时，再单独请求那一个地址 |
 
 没有内容脚本，不在任何页面里常驻；不读别的标签页；请求不带浏览器的 cookie；不收集任何数据。你不点它的时候，它只做一件事：把排着队的条目送出去。它向浏览器要的是上面这几样里用户看得见的两样：读写 keepessence.app 上的数据、显示通知。

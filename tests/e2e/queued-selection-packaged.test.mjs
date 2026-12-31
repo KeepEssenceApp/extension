@@ -274,7 +274,7 @@ test('packaged build: text selected, a real press that gets no answer, then sent
   if (skip) return t.skip(skip);
   const granted = await inWorker(() => chrome.permissions.getAll());
   assert.deepEqual(granted.origins, ['https://keepessence.app/*'], 'no page of the test site may be touched without a press');
-  assert.deepEqual(granted.permissions.sort(), ['activeTab', 'contextMenus', 'notifications', 'scripting', 'storage']);
+  assert.deepEqual(granted.permissions.sort(), ['activeTab', 'alarms', 'contextMenus', 'notifications', 'scripting', 'storage']); // `alarms`: extension#30
 
   const { page, pageUrl, words, key, compiled } = await waitingWithSelection('/q41-packaged', 'packaged');
   const sentBefore = savesOf(pageUrl).length;
