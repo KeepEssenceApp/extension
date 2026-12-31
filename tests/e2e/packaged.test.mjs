@@ -128,3 +128,34 @@ test("packaged build: the browser's own page is not saved; a badge says so", T, 
   assert.equal(core.state.items.length, 1);
   await page.close();
 });
+
+/* extension#45, in the build that is shipped: the id of the loaded page comes with what a real press reads from the
+   page (activeTab), so nothing more is asked of the browser for it. */
+test('packaged build: a real press saves a page with selected text in it; the same text pressed again while the page is open sends nothing and says both were saved before (extension#45)', T, async (t) => {
+  if (skip) return t.skip(skip);
+  const page = await context.newPage();
+  await page.goto(`${site.url}/packaged-passage`);
+  const words = (
+    await page.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('#para'));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return String(getSelection());
+    })
+  ).trim();
+  const items = core.state.items.length;
+  await clickToolbarButton(page);
+  await expectToast(page, say('saved'));
+  assert.deepEqual(core.state.items.slice(items).map((i) => [i.request.kind, i.request.text]), [['link', words]], 'one item: the page, with the passage in it');
+
+  const sent = core.state.requests.length;
+  await page.evaluate(() => void document.getElementById('keepessence-toast')?.remove());
+  await clickToolbarButton(page);
+  await expectToast(page, await (await worker()).evaluate(() => chrome.i18n.getMessage('page_dup_text_dup')));
+  assert.deepEqual(core.state.requests.slice(sent).map((r) => `${r.method} ${r.path}`), [], 'no request went out');
+  assert.equal(core.state.items.length, items + 1, 'nothing was added');
+  const kept = await (await worker()).evaluate(async () => JSON.stringify([await chrome.storage.session.get(null), await chrome.storage.local.get(null)]));
+  assert.ok(!kept.includes(words) && !kept.includes(words.split('\n')[0]), 'the passage is nowhere in what the extension keeps');
+  await page.close();
+});

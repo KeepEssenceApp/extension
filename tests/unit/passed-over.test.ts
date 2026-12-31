@@ -404,9 +404,9 @@ test('a 2xx that is not the core\'s at the press is the first such answer when t
   if (next.then !== 'queue') return;
   /* what the worker does with it: the core is asked, and only its own answer keeps the time */
   const worker = read('background.ts');
-  assert.ok(worker.includes('      return waits(next.notCore && (await coreAnswers(server)) ? heldUpSince(next.entry, Date.now()) : next.entry, tabId, server, said, next.notCore);\n'), 'the press asks the core before the time is kept');
+  assert.ok(worker.includes('      return waits(next.notCore && (await coreAnswers(server)) ? heldUpSince(next.entry, Date.now()) : next.entry, tabId, server, said, next.notCore, mark);\n'), 'the press asks the core before the time is kept');
   assert.ok(worker.includes('const coreAnswers = async (server: string): Promise<boolean> => coreAnswered(await api.getMeta({ server, lang: lang() }));\n'), 'with GET /v1/meta, handed no credential');
-  assert.ok(worker.includes('    const r = await flush(queue, (entry) => replay(entry, (e) => send(conn, e)), Date.now, () => coreAnswers(server), { last: await lastCoreSave(), reached: (at) => (coreSaveAt = at) });\n'), 'and every look at the queue is handed the same question (and, extension#110, the moment a save last reached the core)');
+  assert.ok(worker.includes('    const r = await flush(queue, (entry) => replay(entry, (e) => sendWaiting(conn, e)), Date.now, () => coreAnswers(server), { last: await lastCoreSave(), reached: (at) => (coreSaveAt = at) });\n'), 'and every look at the queue is handed the same question (and, extension#110, the moment a save last reached the core)');
 
   /* the core could be reached at the press */
   const kept = heldUpSince(next.entry, T0);
