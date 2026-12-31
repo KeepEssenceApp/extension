@@ -50,9 +50,29 @@
         its order; once the saves get through again, all are saved in the order they were pressed, each whole,
         the selected text too
 
+   extension#109. In cases 2 to 9 every look at the queue is started by the case (`wake`: an `online` event in the
+   worker). None of them would notice a worker that no longer looks again by itself after a look that passed a save
+   over: with the end of `flush` (src/lib/queue.ts) saying 'empty' in place of 'later' for such a look, all of them
+   pass.
+
+    10  after a look that passed the first save over and saved the one behind it, the case wakes nothing: no
+        `online`, no press. The timer the worker asked for when that look was over starts the next look, and that
+        one's timer the one after it; the first save goes out once at each, under its key, with the time it had,
+        and nothing is said; once the core answers, a look the worker started itself saves it, and no timer is
+        asked for after that
+
    No case waits ten minutes: the time kept with the save is put back in what is stored, as the cases of the 409
    give-up put the count of 409s where five of them leave it (tests/e2e/not-saved-lines.test.mjs). The moment a
    save last got the core's own answer is kept too, and is put back with it when it has to be (`putBack`).
+
+   No case waits twenty seconds either. In case 10 only, the worker's `setTimeout` is wrapped (`OWN_TIMERS`): a
+   timer asked for with exactly the twenty seconds the worker leaves between two looks (src/background.ts,
+   RETRY_MS) is started with 300 ms in their place, and no other timer is touched. It is still the worker that asks
+   for it, and the browser that starts it and calls the worker's own function when it comes due; the case counts
+   both. A press that queues asks for those twenty seconds too (`waits`), and by asking takes away the timer that
+   was under way, whichever case left it. The timers the presses of case 10 ask for are counted and not started:
+   after the presses no timer of the worker's is under way, and a look after the one the case wakes can only be
+   owed to a timer that a look asked for.
 
    No system notification can be raised by this file: what the extension would hand to the browser's notifications
    is noted instead of shown (`QUIET`, put in place again before every step in the worker). Made-up titles and
@@ -69,6 +89,10 @@ const TEN_MINUTES = 10 * 60 * 1000;
 const TWO_MINUTES = 2 * 60 * 1000;
 /** how long a mark that says one sentence stays (src/background.ts, MARK_MS); the "!" of a line stays past it */
 const MARK_MS = 5000;
+/** how long the worker leaves between two looks at the queue while something waits (src/background.ts, RETRY_MS) */
+const RETRY_MS = 20000;
+/** case 10: what a timer asked for with that wait is started with in its place */
+const SHORT_MS = 300;
 /* The words that were there before this ticket, by the language of the build: the reason this extension gives
    when an answer brought none (extension#44), the head of the lines and their button (extension#31), and the
    options page's line while a save waits for the core (extension#13) or for the network. */
@@ -860,6 +884,120 @@ test('the core answers GET /v1/meta and every save is answered by somebody else\
   } finally {
     backend.fake.state.inFront = null;
     await startTheCore();
+    await closeAll(pages);
+  }
+});
+
+/* ---------------------------------------------------------------- 10 */
+
+/** extension#109. In the worker, for case 10 only: `setTimeout` is wrapped, so that the twenty seconds between two
+    looks are not waited out. Only a timer asked for with exactly `wait` ms is touched; every other goes to the
+    browser as it was asked for (its wait is noted, `others`).
+    - While `held` (the pages are being pressed) it is counted and not started. The worker has taken away the timer
+      that was under way before it asks (`retryLater`), so from the first press that queues on, none is.
+    - After that, the moment it is asked for is noted (`asked`) and the browser starts it with `short` ms in place
+      of `wait`; when it comes due, the moment is noted (`fired`) and the worker's own function is called.
+    What comes back is the browser's own id, so the worker's `clearTimeout` does what it did. The `online` events
+    the worker hears are counted too. All of it is kept on the worker's global: a worker that starts again has none
+    of it (`ownTimers` then gives null), and it looks at the queue because it started. */
+const OWN_TIMERS = ([wait, short]) => {
+  const original = globalThis.setTimeout;
+  const native = original.bind(globalThis);
+  const noted = { original, held: true, heldBack: 0, asked: [], fired: [], others: [], online: 0, hears: () => void noted.online++ };
+  globalThis.keTimers = noted;
+  self.addEventListener('online', noted.hears);
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    if (ms !== wait) {
+      noted.others.push(ms);
+      return native(fn, ms, ...rest);
+    }
+    if (noted.held) {
+      noted.heldBack++;
+      return native(() => {}, 0);
+    }
+    noted.asked.push(performance.now());
+    return native(() => {
+      noted.fired.push(performance.now());
+      fn(...rest);
+    }, short);
+  };
+};
+/** the worker's `setTimeout` is the browser's again, and nothing of the above is left */
+const OWN_TIMERS_OFF = () => {
+  const noted = globalThis.keTimers;
+  if (!noted) return;
+  globalThis.setTimeout = noted.original;
+  self.removeEventListener('online', noted.hears);
+  delete globalThis.keTimers;
+};
+/** what was noted in the worker; null in a worker whose `setTimeout` was not wrapped */
+const ownTimers = () =>
+  inWorker(() => {
+    const noted = globalThis.keTimers;
+    return noted ? { heldBack: noted.heldBack, asked: [...noted.asked], fired: [...noted.fired], others: [...noted.others], online: noted.online } : null;
+  });
+
+test("after a look that passed the first save over and saved the one behind it, the case wakes nothing, no `online` and no press: the timer the worker asked for when that look was over starts the next look, and that one's timer the one after it; the first save goes out once at each, under its key, with the time it had, and nothing is said; once the core answers, a look the worker started itself saves it, and no timer is asked for after that (extension#109)", T, async () => {
+  await fromTheStart();
+  const asIs = async () => [await wouldNotify(), (await stored('notSaved')) ?? [], await mark(), await card()];
+  /** what was noted, in the worker the case began with */
+  const noted = async () => {
+    const timers = await ownTimers();
+    assert.ok(timers, 'the worker is the one the case began with (one that started again would have looked at the queue because it started)');
+    return timers;
+  };
+  let pages = [];
+  await inWorker(OWN_TIMERS, [RETRY_MS, SHORT_MS]);
+  try {
+    pages = await waiting(['own-timer-first', 'own-timer-behind'], onlyFor(A_403_PAGE, `${site.url}/own-timer-first`));
+    const [first, behind] = pages;
+    /* The presses are over. A press that queued asked for the twenty seconds, which were not started, and took away
+       the timer that was under way before it, whichever case left that one: no timer of the worker's is under way
+       now, and none came due. */
+    const pressed = await noted();
+    assert.ok(pressed.heldBack >= 1, `a press that queued asked for the worker's ${RETRY_MS} ms (and so took away the timer before it): ${pressed.heldBack}`);
+    assert.deepEqual([pressed.asked.length, pressed.fired.length, pressed.online], [0, 0, 0], 'no such timer was started, and nothing woke the worker, while the pages were pressed');
+    await inWorker(() => void (globalThis.keTimers.held = false));
+
+    /* the one look the case wakes: the first is passed over, and the look goes on with the one behind it */
+    const from = backend.fake.state.requests.length;
+    await wake();
+    await until('the one behind it to arrive', async () => (await atTheCore(behind.url)).length === 1);
+    const left = await until('the first to be left alone, with its time', async () => {
+      const q = await queue();
+      return q.length === 1 && Number.isFinite(q[0].notCoreSince) ? q : null;
+    });
+    assert.deepEqual(askedSince(from).slice(0, 3), [saveOf(first), META_ASKED, saveOf(behind)], 'the look that was woken: the first, answered by the page; the core, asked whether it can be reached; the one behind it, which is saved. The first was passed over and the queue did not stop');
+    assert.deepEqual(left.map((q) => [q.key, q.request.url, q.reached]), [[first.key, first.url, true]], 'the first is left, alone, marked as answered');
+
+    /* From here on the case wakes nothing. When that look was over the worker asked for a timer of its own, and
+       that timer starts the next look; so does the timer that look asks for. */
+    await until('the worker to ask for a timer of its own when the look that passed the first over had ended', async () => (await noted()).asked.length >= 1, 5000);
+    await until('the first to go out twice more, at looks the case did not wake', () => savesOf(first.url).length >= 3);
+    assert.deepEqual(await queue(), left, 'it waits as it did: the same key, the same request, the time of the first answer');
+    assert.deepEqual(await asIs(), [[], [], '', NO_LINES], 'nothing is said: no notification, no line, no mark');
+    assert.equal((await atTheCore(first.url)).length, 0, 'and the core never got it');
+
+    /* the core answers the first too. Nothing is woken now either: the look that saves it is one the worker starts */
+    backend.fake.state.inFront = null;
+    await until('the first to arrive', async () => (await atTheCore(first.url)).length === 1);
+    await until('the queue to be empty', async () => (await queue()).length === 0);
+    await sleep(4 * SHORT_MS); // a timer asked for after that look would have come due by now, and its look would be seen
+    const end = await noted();
+    const sent = savesOf(first.url);
+    console.log(`# found, the worker's own timer, interface ${lang}: the presses asked for ${pressed.heldBack} timer(s) of ${RETRY_MS} ms, none started; after the look that was woken the worker asked for ${end.asked.length} of ${RETRY_MS} ms, each started with ${SHORT_MS} ms, and ${end.fired.length} came due, ${JSON.stringify(end.fired.map((at, i) => Math.round(at - end.asked[i])))} ms after they were asked for; the first save went out ${sent.length} time(s), the one behind it ${savesOf(behind.url).length}; the worker heard \`online\` ${end.online} time(s); other timers asked for meanwhile ${JSON.stringify(end.others)} ms; in the queue ${(await queue()).length}`);
+    assert.equal(end.online, 1, 'the worker heard `online` once in the whole case: for the look that passed the first over');
+    assert.ok(end.fired.length >= 2, `two of the worker's own timers came due at the least: ${end.fired.length}`);
+    assert.equal(end.asked.length, end.fired.length, 'every timer the worker asked for came due, and the look that saved the first asked for none: nothing waits');
+    assert.ok(end.asked.every((at, i) => i === 0 || at >= end.fired[i - 1]), 'each timer after the first was asked for after the one before it had come due: by the look that one started');
+    assert.equal(sent.length, 1 + end.fired.length, "the first went out once at the look that was woken and once for every timer of the worker's own that came due, and not once more: every look after the first was started by such a timer");
+    assert.ok(sent.every((k) => k === first.key), 'every time under its key');
+    assert.deepEqual(savesOf(behind.url), [behind.key], 'the one behind it went out once, at the look that was woken');
+    assert.deepEqual(backend.fake.state.items.map((i) => i.request.url).filter((u) => pages.some((p) => p.url === u)), [behind.url, first.url], 'at the core: the one that was behind it first, then it');
+    assert.deepEqual(await asIs(), [[], [], '', NO_LINES], 'saved is saved: nothing is said');
+  } finally {
+    backend.fake.state.inFront = null;
+    await inWorker(OWN_TIMERS_OFF).catch(() => {});
     await closeAll(pages);
   }
 });
