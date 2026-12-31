@@ -22,6 +22,10 @@
      the selected text is saved as an item of its own, by the step a press that is answered at
      once takes (extension#39). Nothing is said then, and no page is gone into: nobody pressed
      anything (extension#41).
+   - A page that was saved with selected text in it, pressed again with the same text selected
+     while it is still open: nothing is sent, and the sentence says that both were saved before.
+     What is remembered for that is a number made of the text, in memory only, of use only while
+     that page is open (extension#45; lib/remembered.ts).
    - Text that looks like a password is asked about first (rule B4), with the patterns the core
      served at GET /v1/meta.
    - This is a save-only device: nothing the user saved is ever read back (rule B11).
@@ -37,6 +41,7 @@ import { keyed } from './lib/key.ts';
 import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
 import { keptAt, lineOf, withLine, withoutLine } from './lib/notsaved.ts';
 import { coreAnswered, coreAnsweredSave, enqueue, flush, heldUpSince, onDirect, replay, selectionLeft, type Answer, type Ended, type Refusal } from './lib/queue.ts';
+import { arrived, known, markOf, openOnly, savedWith, waiting, type Mark, type RememberedByTab } from './lib/remembered.ts';
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
 import type { Meta, NotSaved, PendingSave, SaveRequest } from './lib/types.ts';
@@ -333,11 +338,49 @@ const lastCoreSave = (): Promise<number | undefined> =>
   );
 const coreSavedAt = (at: number): Promise<void> => chrome.storage.session.set({ lastCoreSaveAt: at }).catch(() => {});
 
+/* ---------------------------------------------------------------- the passage a page was saved with */
+
+/** extension#45: what is remembered of the pages that were saved with selected text in them (lib/remembered.ts):
+    for a tab, numbers made of the page that is loaded in it and of the passage. Never the passage. It is kept in
+    memory for as long as the browser runs, as what waits for an answer is (`ask`), so nothing is added to what
+    this extension writes to disk. What cannot be read is nothing remembered. */
+const remembered = (): Promise<RememberedByTab> =>
+  chrome.storage.session.get('savedWith').then(
+    (kept) => (kept as { savedWith?: RememberedByTab }).savedWith ?? {},
+    () => ({}),
+  );
+
+let remembering: Promise<unknown> = Promise.resolve();
+/** One change at a time to what is remembered: a press and a look at the queue may both come to it. Written only
+    when `change` hands back another record than the one that was read. Nothing is thrown: what cannot be kept is
+    not remembered, and the save goes on as it always did. */
+function withRemembered(change: (all: RememberedByTab) => RememberedByTab | Promise<RememberedByTab>): Promise<void> {
+  const next = remembering.then(async () => {
+    const all = await remembered();
+    const out = await change(all);
+    if (out !== all) await chrome.storage.session.set({ savedWith: out });
+  });
+  remembering = next.catch(() => {});
+  return next.catch(() => {});
+}
+
+/** extension#45. A save that waited is sent, and when the core answered it, what is remembered follows: a page
+    that waited with selected text in it and is answered "saved" was saved with that text, as one that is answered
+    at the press is (`deliver`). Only what is kept in memory under the key of that save changes. Nothing is said,
+    no page is gone into and the browser is asked about no tab, as on all of this path (extension#41). */
+const sendWaiting = async (conn: api.Conn, entry: PendingSave): Promise<Sent> => {
+  const sent = await send(conn, entry);
+  if (sent.kind === 'answered') await withRemembered((all) => arrived(all, entry.key, sent.result.status === 'saved'));
+  return sent;
+};
+
 /** Sends what is waiting, silently. Only a save that ended without being saved is spoken about.
     extension#41: a queued page that carried selected text and is answered "already saved" has that text sent
     after it, as an item of its own (lib/queue.ts, `replay`). That is silent too, whatever the core answers, and
     nothing on this path goes into a page or asks the browser about one: nobody pressed anything, and a page is
     only ever gone into after a press.
+    extension#45: each save goes out through `sendWaiting`, which keeps what is remembered in step with the core's
+    answer.
     extension#110: the look is handed the moment a save last got the core's own answer (`lastCoreSave`), and
     when the core itself answered a save at this look, the moment the look hands back is kept in its place, before
     what is left of the queue is written (lib/queue.ts, `CoreSaves`). No request is made for it. */
@@ -349,7 +392,7 @@ async function flushQueue(): Promise<void> {
   let coreSaveAt: number | undefined;
   const report = await withQueue(async (queue) => {
     if (!queue.length) return { queue, value: null };
-    const r = await flush(queue, (entry) => replay(entry, (e) => send(conn, e)), Date.now, () => coreAnswers(server), { last: await lastCoreSave(), reached: (at) => (coreSaveAt = at) });
+    const r = await flush(queue, (entry) => replay(entry, (e) => sendWaiting(conn, e)), Date.now, () => coreAnswers(server), { last: await lastCoreSave(), reached: (at) => (coreSaveAt = at) });
     if (coreSaveAt !== undefined) await coreSavedAt(coreSaveAt);
     return { queue: r.remaining, value: r };
   });
@@ -368,9 +411,13 @@ async function notConnected(tabId: number | undefined, entry: PendingSave, serve
 }
 
 /** A save that could not go out now: it waits in the queue and the sentence says so; it is sent again by itself.
-    `notCore`: a 2xx came back that is not the core's answer (extension#29). */
-async function waits(entry: PendingSave, tabId: number | undefined, server: string, said?: Said, notCore = false): Promise<void> {
+    `notCore`: a 2xx came back that is not the core's answer (extension#29).
+    `mark`: the save is a page with selected text in it, pressed on a page the browser gave an id (extension#45). */
+async function waits(entry: PendingSave, tabId: number | undefined, server: string, said?: Said, notCore = false, mark?: Mark): Promise<void> {
   if (!(await keep(entry))) return fail(tabId, 'why_queue_full', server, said);
+  /* extension#45: a page with selected text in it waits. Which passage of which page went under this key is
+     remembered, so that the page is known to be saved with it once the core answers "saved" to this save */
+  if (mark && tabId != null) await withRemembered((all) => waiting(all, tabId, mark, entry.key));
   /* something answered and could not take it: the browser is online, so the sentence about being back online is not
      said. Which of this extension's own two it is: the core is busy, or it was not the core that answered. */
   const own = notCore ? 'queued_not_core' : entry.reached ? 'queued_busy' : null;
@@ -391,8 +438,9 @@ const pageWasSaved = (): Said => ({
   notSaved: (reason) => t('page_dup_text_failed', reason),
 });
 
-/** From a finished request to the sentence. `said`: what the sentence says besides the core's (see sentenceInstead). */
-async function deliver(entry: PendingSave, tabId: number | undefined, server: string, said?: Said): Promise<void> {
+/** From a finished request to the sentence. `said`: what the sentence says besides the core's (see sentenceInstead).
+    `mark`: the save is a page with selected text in it (extension#45, `pageMark`). */
+async function deliver(entry: PendingSave, tabId: number | undefined, server: string, said?: Said, mark?: Mark): Promise<void> {
   const { credential } = await read('credential');
   if (!credential) return notConnected(tabId, entry, server, said);
   const sent = await send({ server, lang: lang(), credential }, entry);
@@ -408,6 +456,10 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
        `selectionLeft`), the same for a queued page that is sent again later (`flushQueue`). */
     const selection = selectionLeft(entry, sent.result);
     if (selection) return deliver(selection, tabId, server, pageWasSaved());
+    /* extension#45: the page is new at the core and the selected text is in its item. That is remembered for as
+       long as this page is open, so that the same text pressed again here is not saved once more as an item of its
+       own (`saveRequest`). */
+    if (mark && tabId != null && sent.result.status === 'saved') await withRemembered((all) => savedWith(all, tabId, mark));
     await tell(tabId, { type: 'answered', result: sent.result }, server, said);
     void flushQueue();
     return;
@@ -417,7 +469,7 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
     case 'queue': // nothing came back; or the core cannot take it just now (5xx, 429, or 409: it still works on this key); or a 2xx that is not the core's
       /* extension#33: a 2xx that is not the core's is the first answer of that kind, and its ten minutes run from
          now, when the core can be reached now; when it cannot, no time is kept */
-      return waits(next.notCore && (await coreAnswers(server)) ? heldUpSince(next.entry, Date.now()) : next.entry, tabId, server, said, next.notCore);
+      return waits(next.notCore && (await coreAnswers(server)) ? heldUpSince(next.entry, Date.now()) : next.entry, tabId, server, said, next.notCore, mark);
     case 'unauthorized': // revoked on the devices page: this browser has to be allowed again
       await remove('credential', 'device');
       return notConnected(tabId, entry, server, said);
@@ -440,16 +492,58 @@ async function ready(tabId: number | undefined): Promise<string | null> {
     `bareRequest`), so that is what is queued, what is sent again and what is sent at once. */
 const newSave = (request: SaveRequest): PendingSave => ({ key: crypto.randomUUID(), request: bareRequest(request), at: Date.now() });
 
-/** A request without an image. Text is checked against the shared rule first. */
-async function saveRequest(request: SaveRequest, tabId: number | undefined, confirmed = false): Promise<void> {
+/** extension#45. The numbers of a press on a page with text selected (lib/remembered.ts, `markOf`), or null when
+    there is nothing to tell this press by: the save is not a page with selected text; the browser gave no id for
+    the page (`document`); or this browser is not connected. Then nothing is known again and nothing is remembered,
+    and the save goes on as it always did. */
+async function pageMark(request: SaveRequest, server: string, document: string | undefined): Promise<Mark | null> {
+  if (request.kind !== 'link' || !request.url || !request.text || !document) return null;
+  try {
+    const { credential, device } = await read('credential', 'device');
+    if (!credential || !device?.id) return null;
+    return await markOf({ document, server, device: device.id, url: request.url, text: request.text });
+  } catch {
+    return null;
+  }
+}
+
+/** The tabs that are open now, by their id; null when the browser does not say. Only the ids are read. */
+const openTabs = (): Promise<number[] | null> =>
+  chrome.tabs.query({}).then(
+    (tabs) => tabs.flatMap((tab) => (tab.id == null ? [] : [tab.id])),
+    () => null,
+  );
+
+/** extension#45. Was the page that is loaded in this tab saved with this very passage in it? Looked up in what is
+    remembered; and what is remembered for tabs that have been closed since is taken out at this look. */
+async function savedWithIt(tabId: number, mark: Mark): Promise<boolean> {
+  let found = false;
+  await withRemembered(async (all) => {
+    found = known(all, tabId, mark);
+    if (!Object.keys(all).length) return all;
+    const open = await openTabs();
+    return open ? openOnly(all, open) : all;
+  });
+  return found;
+}
+
+/** A request without an image. Text is checked against the shared rule first.
+    extension#45: `document` comes with a press of the button or of the key: the id the browser gave the page the
+    selected text was read from. When that page was saved with this very text in it and is still open, nothing is
+    sent, not the page, not the text and no question to the core: the sentence says that both were saved before,
+    as it does when the core answers so (`pageWasSaved`). It is said from what this browser remembers; the core is
+    not asked. The right-click menu's "save selection" does not come this way. */
+async function saveRequest(request: SaveRequest, tabId: number | undefined, confirmed = false, document?: string): Promise<void> {
   const server = await ready(tabId);
   if (!server) return;
+  const mark = await pageMark(request, server, document);
+  if (mark && tabId != null && (await savedWithIt(tabId, mark))) return say(tabId, 'duplicate', t('page_dup_text_dup'));
   if (request.text && !confirmed) {
     const m = await meta(server);
     if (!m?.shared_rules?.secret_like) return fail(tabId, 'why_unreachable', server); // cannot check: neither upload nor drop silently
-    if (secretLike(request.text, m.shared_rules.secret_like)) return ask(request, tabId, server);
+    if (secretLike(request.text, m.shared_rules.secret_like)) return ask(request, tabId, server, document);
   }
-  return deliver(newSave(request), tabId, server);
+  return deliver(newSave(request), tabId, server, undefined, mark ?? undefined);
 }
 
 /* ---------------------------------------------------------------- looks like a password: ask first */
@@ -458,14 +552,16 @@ interface Ask {
   request: SaveRequest;
   tabId: number | undefined;
   at: number;
+  /** extension#45: the id of the page the text was read from, when the browser gave one (`saveRequest`) */
+  document?: string;
 }
 
-async function ask(request: SaveRequest, tabId: number | undefined, server: string): Promise<void> {
+async function ask(request: SaveRequest, tabId: number | undefined, server: string, document?: string): Promise<void> {
   const id = crypto.randomUUID();
   const { asks = {} } = (await chrome.storage.session.get('asks')) as { asks?: Record<string, Ask> };
   const now = Date.now();
   for (const k of Object.keys(asks)) if ((asks[k]?.at ?? 0) < now - 2 * ASK_MS) delete asks[k];
-  asks[id] = { request, tabId, at: now };
+  asks[id] = document ? { request, tabId, at: now, document } : { request, tabId, at: now };
   await chrome.storage.session.set({ asks }); // in memory only: what may be a password is not written to disk while it waits
   const { meta: cached } = await read('meta');
   const text = sentence({ type: 'ask' }, lang(), cached?.meta.shared_rules, SAVE_MESSAGES);
@@ -481,7 +577,7 @@ async function answered(id: string, yes: boolean): Promise<void> {
   const a = asks[id];
   delete asks[id];
   await chrome.storage.session.set({ asks });
-  if (a && yes) await saveRequest(a.request, a.tabId, true);
+  if (a && yes) await saveRequest(a.request, a.tabId, true, a.document);
 }
 
 /* ---------------------------------------------------------------- images */
@@ -532,14 +628,20 @@ async function saveImage(srcUrl: string, request: SaveRequest, tabId: number | u
 
 /* ---------------------------------------------------------------- what the user presses */
 
-async function selectionIn(tabId: number | undefined, frameId?: number): Promise<string> {
-  if (tabId == null) return '';
+/** The selected text of the tab (of one frame, or of the first frame that has any).
+    extension#45: and `document`, the id the browser gave the page that is loaded in the tab (the top frame's
+    `documentId`), which comes with what was read. A new one for every page the browser loads: this is how a page
+    is told from the same address opened again. None when the top frame was not read. */
+async function selectionIn(tabId: number | undefined, frameId?: number): Promise<{ text: string; document?: string }> {
+  if (tabId == null) return { text: '' };
   try {
     const target = frameId ? { tabId, frameIds: [frameId] } : { tabId, allFrames: true };
     const results = await chrome.scripting.executeScript({ target, func: readSelection });
-    return results.map((r) => r.result ?? '').find((s) => s.trim()) ?? '';
+    const text = results.map((r) => r.result ?? '').find((s) => s.trim()) ?? '';
+    const document = results.find((r) => r.frameId === 0)?.documentId;
+    return document ? { text, document } : { text };
   } catch {
-    return '';
+    return { text: '' };
   }
 }
 
@@ -555,12 +657,13 @@ const cannotSave = (tabId: number | undefined, why: NoSave) => say(tabId, 'faile
 async function pressed(tab: chrome.tabs.Tab | undefined, entry: Entry): Promise<void> {
   const problem = pageProblem(tab?.url);
   if (!tab || problem) return cannotSave(tab?.id, problem ?? 'not_web');
-  const request = pageRequest(tab, await selectionIn(tab.id), entry);
-  if (request) await saveRequest(request, tab.id);
+  const selection = await selectionIn(tab.id);
+  const request = pageRequest(tab, selection.text, entry);
+  if (request) await saveRequest(request, tab.id, false, selection.document);
 }
 
 async function menu(info: MenuInfo & { frameId?: number }, tab: chrome.tabs.Tab | undefined): Promise<void> {
-  const selection = info.menuItemId === 'save-selection' ? await selectionIn(tab?.id, info.frameId) : undefined;
+  const selection = info.menuItemId === 'save-selection' ? (await selectionIn(tab?.id, info.frameId)).text : undefined;
   const target = menuTarget(info, tab ?? {}, selection);
   if (target.what === 'request') return saveRequest(target.request, tab?.id);
   if (target.what === 'image') return saveImage(target.srcUrl, target.request, tab?.id, info.frameId);
