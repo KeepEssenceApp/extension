@@ -88,7 +88,8 @@ export function onDirect(entry: PendingSave, r: Refusal, now: number): Pressed {
 /** What a save that waits in the queue does with the answer. Somebody else's answer does not remove it by itself:
     extension#33, when the core can be reached at that look, it is kept in its place, the saves behind it are sent
     past it, and it is ended only when it is answered so again ten minutes after the first time (`flush`,
-    NOT_CORE_GIVE_UP_MS); when the core cannot be reached, the look stops there, as it did before.
+    NOT_CORE_GIVE_UP_MS) and a save has reached the core since (extension#110, `CoreSaves`); when the core cannot
+    be reached, the look stops there, as it did before.
     `reason`: what the core said, kept only with its refusal. The sentence that comes with a 409 is not kept: it is
     about the request and its key, and is never shown. Nor is anything that came with somebody else's answer. */
 export function onReplay(r: Refusal, reason: string): SendOutcome {
@@ -140,7 +141,9 @@ export function afterBusy(entry: PendingSave, now: number): PendingSave | null {
     core is closed (a network that wants a sign-in first, a gateway that answers everything with its own page),
     every save gets such an answer, and none of them is to be ended for it. So the answer that starts the ten
     minutes and the answer that ends the save each count only at a look (or a press) at which the core was asked
-    and answered itself (`coreAnswered`); at any other, the whole queue stops, as it does without a network. */
+    and answered itself (`coreAnswered`); at any other, the whole queue stops, as it does without a network.
+    extension#110: and the save is ended only when the core itself has answered a save since its ten minutes began
+    (`CoreSaves`); the core's answer to GET /v1/meta alone does not show that a save gets through. */
 export const NOT_CORE_GIVE_UP_MS = (BUSY_GIVE_UP_AT - 1) * BUSY_WAIT_MS;
 
 /** extension#33. Is this the core's own answer? Asked about what came back for GET /v1/meta, the request that needs
@@ -162,6 +165,32 @@ const notCoreSince = (entry: PendingSave, now: number): number => (Number.isFini
 /** The save with that time kept with it. For a save that was just pressed, answered by a 2xx that is not the
     core's, while the core can be reached (`onDirect`). */
 export const heldUpSince = (entry: PendingSave, now: number): PendingSave => ({ ...entry, notCoreSince: notCoreSince(entry, now) });
+
+/* ---------------------------------------------------------------- has a save reached the core since? */
+
+/** extension#110. GET /v1/meta answered by the core shows that a GET gets through. It does not show that a save
+    does: what stands in front may let every GET pass and answer every POST with its own page. Then every queued
+    save is answered by something that is not the core while the core answers GET /v1/meta, each of them looks like
+    a save that is held up alone, and ten minutes later the whole queue was ended and its content gone.
+    So one more thing has to be true before a save is ended for it (`flush`): since the answer that started its ten
+    minutes, the core itself has answered a save, any save. One moment is kept for that, by the caller (the worker,
+    as `lastCoreSaveAt`): when a save last got the core's own answer, at a press or at a look at the queue.
+    `last`: that moment as it is kept. What is kept there and is not a number is no moment, and neither is one that
+    lies ahead of the clock: nothing then shows that a save reached the core.
+    `reached`: called at the end of a look at which the core itself answered a save, once, with the moment to keep:
+    the end of that look, so it is not earlier than any time that look kept with a save. */
+export interface CoreSaves {
+  last?: number;
+  reached?: (at: number) => void;
+}
+
+/** extension#110. Was it the core itself that answered this save: it saved it, or it refused it? Its own 409 and
+    its own 401 are refusals of its own too. No answer, a 5xx, a 429 and an answer that is not the core's are not
+    (`verdict` tells them apart, as everywhere here). */
+export const fromCore = (out: SendOutcome): boolean => out.kind === 'done' || out.kind === 'rejected' || out.kind === 'busy' || out.kind === 'unauthorized';
+
+/** The same, asked about what came back for a save that was just pressed (background.ts, `deliver`). */
+export const coreAnsweredSave = (a: Answer): boolean => a.kind === 'answered' || fromCore(onReplay(a, a.reason));
 
 /* ---------------------------------------------------------------- the selection of a page that was saved before */
 
@@ -277,19 +306,29 @@ export async function replay(entry: PendingSave, send: (e: PendingSave) => Promi
       minutes (or is given up at BUSY_GIVE_UP_AT); the ones behind it no longer wait with it;
     - a save that is answered by something that is not the core, while the core itself can be reached, is kept, with
       the time of the first answer of that kind, and is sent again at the next look, as often as before. Answered so
-      again NOT_CORE_GIVE_UP_MS after that time or later, it is ended (`Ended`, `notCore`).
+      again NOT_CORE_GIVE_UP_MS after that time or later, it is ended (`Ended`, `notCore`), when a save has reached
+      the core since (extension#110, below).
     Before, such a save stopped the look, and while the same answer came for it, nothing behind it was ever sent.
     `coreReached` finds out whether the core can be reached now (the caller asks it GET /v1/meta). It is asked when
     a save was answered by something that is not the core, once a look at the most: the first answer stands for the
     rest of the look. When the core cannot be reached, the answer says nothing about that one save: the whole way
     is closed, the look stops there as it does for a 5xx, no time is kept and nothing is ended, so that at most two
     requests go out at such a look, however many saves wait. Without `coreReached` nothing shows that the core can
-    be reached. */
+    be reached.
+    extension#110: and a save whose ten minutes are over is ended only when the core itself has answered a save
+    since the answer that started them (`CoreSaves`): at this look, wherever in the order that save stands, or
+    before it, by the moment the caller keeps (`saves.last`, not earlier than the save's own time). So it is decided
+    when the look is over, not when the save is answered. When no save has reached the core since, this look does
+    not end it: it stays where it is, with its time, is passed over as before, and is sent again at every look; the
+    first look at which the two are true ends it, as it was ended before. With GET /v1/meta answered by the core and
+    every save by something else, nothing is ended however long it lasts, and once the saves get through all of
+    them are saved. Without `saves` nothing shows that a save ever reached the core but what this look sees. */
 export async function flush(
   queue: PendingSave[],
   send: (e: PendingSave) => Promise<SendOutcome>,
   now: () => number = Date.now,
   coreReached: () => Promise<boolean> = async () => false,
+  saves: CoreSaves = {},
 ): Promise<FlushReport> {
   const report: FlushReport = { remaining: [], sent: 0, rejected: [], stopped: 'empty' };
   let core: Promise<boolean> | undefined;
@@ -300,6 +339,24 @@ export async function flush(
   const waitsUntil = (until: number): void => {
     soonest = soonest === undefined ? until : Math.min(soonest, until);
   };
+  /* extension#110: whether the core itself answered a save at this look; and the saves whose ten minutes are over,
+     each as it is kept if it waits on (`kept`, among `passed`), as it is ended if it does not, and where it then
+     stands among the saves that ended at this look (`place`: in the order they were sent, as before) */
+  let coreSaved = false;
+  const due: { kept: PendingSave; since: number; ended: Ended; place: number }[] = [];
+  /** The look is over, with every save sent or with the look stopped: the moment is handed to the caller, and the
+      saves whose ten minutes are over are ended or left to wait. */
+  const settle = (): void => {
+    const end = now();
+    if (coreSaved) saves.reached?.(end);
+    const last = Number.isFinite(saves.last) && saves.last! <= end ? saves.last! : undefined;
+    let ended = 0;
+    for (const d of due) {
+      if (!coreSaved && !(last !== undefined && last >= d.since)) continue;
+      passed.splice(passed.indexOf(d.kept), 1);
+      report.rejected.splice(d.place + ended++, 0, d.ended);
+    }
+  };
   for (let i = 0; i < queue.length; i++) {
     const entry = queue[i]!;
     if (entry.busy && entry.busy.until > now()) {
@@ -309,6 +366,7 @@ export async function flush(
     }
     let out = await send(entry);
     if (out.kind === 'not_core' && !(await reached())) out = { kind: 'later', reached: true };
+    if (fromCore(out)) coreSaved = true;
     if (out.kind === 'done') report.sent++;
     else if (out.kind === 'rejected') report.rejected.push({ entry, reason: out.reason });
     else if (out.kind === 'busy') {
@@ -322,9 +380,12 @@ export async function flush(
     } else if (out.kind === 'not_core') {
       const at = now();
       const since = notCoreSince(entry, at);
-      if (at - since >= NOT_CORE_GIVE_UP_MS) report.rejected.push({ entry, notCore: true });
-      else passed.push({ ...entry, reached: true, notCoreSince: since });
+      const kept: PendingSave = { ...entry, reached: true, notCoreSince: since };
+      passed.push(kept);
+      /* its ten minutes are over: whether it is ended is decided when the look is over (`settle`) */
+      if (at - since >= NOT_CORE_GIVE_UP_MS) due.push({ kept, since, ended: { entry, notCore: true }, place: report.rejected.length });
     } else {
+      settle();
       /* what the wait is for now is kept with the save: something answered (`reached`), or the network and the
          connection, for which every save left waits alike, the ones passed over too */
       report.remaining = out.kind === 'later' && out.reached ? [...passed, { ...entry, reached: true }, ...queue.slice(i + 1)] : [...passed, ...queue.slice(i)].map(unreached);
@@ -333,6 +394,7 @@ export async function flush(
       return report;
     }
   }
+  settle();
   if (passed.length) {
     report.remaining = passed;
     report.stopped = 'later';

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import * as api from '../../src/lib/api.ts';
 import { leavesLine, lineOf } from '../../src/lib/notsaved.ts';
-import { BUSY_GIVE_UP_AT, BUSY_WAIT_MS, coreAnswered, flush, heldUpSince, NOT_CORE_GIVE_UP_MS, onDirect, onReplay, replay, waitsForCore, type Answer, type SendOutcome } from '../../src/lib/queue.ts';
+import { BUSY_GIVE_UP_AT, BUSY_WAIT_MS, coreAnswered, flush, heldUpSince, NOT_CORE_GIVE_UP_MS, onDirect, onReplay, replay, waitsForCore, type Answer, type CoreSaves, type SendOutcome } from '../../src/lib/queue.ts';
 import type { PendingSave, SaveResult } from '../../src/lib/types.ts';
 
 // extension#33: a queued save that something else keeps answering in the core's place, while the core itself can be
@@ -45,13 +45,28 @@ const save = (n: number, more: Partial<PendingSave> = {}): PendingSave => ({ key
 
 type Sent = { key: string; head: string | null; body: string };
 type Asked = { method: string; url: string; heads: string[] };
+/** extension#110. What the worker keeps between two looks (background.ts, `flushQueue`): the moment a save last got
+    the core's own answer. `moments` holds every moment a look handed back, in order, so the last of them is what is
+    kept. `saves` is what one look is handed, and is asked for anew for every look: the moment as it is kept when
+    that look begins, which is how the worker reads it; what the look itself hands back is not in it.
+    `from`: what is kept before the first look. */
+function keeping(from?: number) {
+  const moments: number[] = from === undefined ? [] : [from];
+  return {
+    moments,
+    get saves(): CoreSaves {
+      return { last: moments.at(-1), reached: (at) => void moments.push(at) };
+    },
+  };
+}
 /** Sends as the worker does, through the client's request code; `answers` says what comes back for a save, and may
     say something else each time it is asked. Every request that was made is kept in `sent`, with the key in its
     head and its body.
     `core` is what a look is handed to find out whether the core can be reached: GET /v1/meta through the client's
     request code, as the worker asks it (background.ts, `coreAnswers`), answered by `meta` (the core's own answer
     unless a case says otherwise). Every such request is kept in `metas`, and `order` holds all requests in the
-    order they were made. */
+    order they were made.
+    extension#110: `saves` and `moments` are what the worker keeps between looks (`keeping`). */
 function wire(answers: (entry: PendingSave, nth: number) => Body | typeof NOTHING, meta: Body | typeof NOTHING | (() => Body | typeof NOTHING) = META) {
   const sent: Sent[] = [];
   const metas: Asked[] = [];
@@ -90,7 +105,19 @@ function wire(answers: (entry: PendingSave, nth: number) => Body | typeof NOTHIN
       globalThis.fetch = real;
     }
   };
-  return { send, sent, keys: () => sent.map((s) => s.key), core, metas, order };
+  const kept = keeping();
+  return {
+    send,
+    sent,
+    keys: () => sent.map((s) => s.key),
+    core,
+    metas,
+    order,
+    moments: kept.moments,
+    get saves(): CoreSaves {
+      return kept.saves;
+    },
+  };
 }
 
 const T0 = 5_000_000;
@@ -150,21 +177,21 @@ test('ten minutes after the first such answer, answered so again: the save is en
     const [stuck, b] = [save(1), save(2)];
     const w = wire((entry) => (entry.key === stuck.key ? answer : SAVED));
     let clock = T0;
-    let r = await flush([stuck, b], w.send, () => clock, w.core);
+    let r = await flush([stuck, b], w.send, () => clock, w.core, w.saves);
     assert.deepEqual([r.sent, r.remaining.length], [1, 1], what);
     /* a look every twenty seconds, up to the last one before the ten minutes are over */
     for (clock = T0 + LOOK_MS; clock < T0 + TEN_MINUTES; clock += LOOK_MS) {
-      r = await flush(r.remaining, w.send, () => clock, w.core);
+      r = await flush(r.remaining, w.send, () => clock, w.core, w.saves);
       assert.deepEqual(r, { remaining: [{ ...stuck, reached: true, notCoreSince: T0 }], sent: 0, rejected: [], stopped: 'later' }, `${what}: ${clock - T0} ms after the first answer it waits on`);
     }
     assert.equal(w.sent.filter((s) => s.key === stuck.key).length, 30, `${what}: sent at each of the thirty looks so far, as often as before this change`);
     clock = T0 + TEN_MINUTES - 1;
-    r = await flush(r.remaining, w.send, () => clock, w.core);
+    r = await flush(r.remaining, w.send, () => clock, w.core, w.saves);
     assert.deepEqual([r.remaining.length, r.rejected.length, r.stopped], [1, 0, 'later'], `${what}: one millisecond before ten minutes it is not ended`);
 
     clock = T0 + TEN_MINUTES;
     const before = w.sent.length;
-    r = await flush(r.remaining, w.send, () => clock, w.core);
+    r = await flush(r.remaining, w.send, () => clock, w.core, w.saves);
     assert.equal(w.sent.length, before + 1, `${what}: it is sent once more at ten minutes`);
     assert.equal(w.sent.at(-1)!.head, stuck.key, `${what}: under its key`);
     assert.deepEqual(r, { remaining: [], sent: 0, rejected: [{ entry: { ...stuck, reached: true, notCoreSince: T0 }, notCore: true }], stopped: 'empty' }, `${what}: ended, and nothing is left`);
@@ -175,7 +202,7 @@ test('ten minutes after the first such answer, answered so again: the save is en
     assert.equal(w.sent.filter((s) => s.key === b.key).length, 1, `${what}: the one behind it went out once, at the first look`);
 
     /* nothing is left to send or to end a second time */
-    r = await flush(r.remaining, w.send, () => clock + LOOK_MS, w.core);
+    r = await flush(r.remaining, w.send, () => clock + LOOK_MS, w.core, w.saves);
     assert.deepEqual([w.sent.length, r.rejected.length, r.stopped], [before + 1, 0, 'empty'], what);
   }
 });
@@ -210,33 +237,36 @@ test('the ten minutes are a floor: the save is ended by an answer, so at ten min
 });
 
 test('only the clock counts, from the first such answer: another kind of answer in between neither stops the ten minutes nor starts them again (extension#33)', async () => {
+  /* extension#110: a save behind it is saved by the core at the first look, so a save has reached the core since
+     its ten minutes began; held up with nothing else ever saved, it would wait on (the cases of extension#110) */
+  const [stuck, behind] = [save(1), save(2)];
+  const then = (between: Body | typeof NOTHING) => wire((e, nth) => (e.key === behind.key ? SAVED : nth === 2 ? between : PAGE_403));
   /* 403 page, then a 503 of the core's after five minutes, then the page again at ten */
-  const stuck = save(1);
-  let w = wire((_e, nth) => (nth === 2 ? CORE_503 : PAGE_403));
-  let r = await flush([stuck], w.send, () => T0, w.core);
-  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES / 2, w.core);
+  let w = then(CORE_503);
+  let r = await flush([stuck, behind], w.send, () => T0, w.core, w.saves);
+  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES / 2, w.core, w.saves);
   assert.deepEqual(r, { remaining: [{ ...stuck, reached: true, notCoreSince: T0 }], sent: 0, rejected: [], stopped: 'later' }, 'the 503 leaves the time of the first answer as it is');
-  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES, w.core);
+  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES, w.core, w.saves);
   assert.deepEqual(r.rejected, [{ entry: { ...stuck, reached: true, notCoreSince: T0 }, notCore: true }], 'ten minutes after the first answer, not after the 503');
 
   /* nothing comes back in between: the mark of having been answered goes, the time stays */
-  w = wire((_e, nth) => (nth === 2 ? NOTHING : PAGE_403));
-  r = await flush([stuck], w.send, () => T0, w.core);
-  r = await flush(r.remaining, w.send, () => T0 + LOOK_MS, w.core);
+  w = then(NOTHING);
+  r = await flush([stuck, behind], w.send, () => T0, w.core, w.saves);
+  r = await flush(r.remaining, w.send, () => T0 + LOOK_MS, w.core, w.saves);
   assert.deepEqual(r, { remaining: [{ ...stuck, notCoreSince: T0 }], sent: 0, rejected: [], stopped: 'later' });
-  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES, w.core);
+  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES, w.core, w.saves);
   assert.equal(r.rejected.length, 1);
 
   /* a 409 of the core's in between: its two minutes are waited out, and the count of 409s is its own */
-  w = wire((_e, nth) => (nth === 2 ? STILL_WORKING : PAGE_403));
-  r = await flush([stuck], w.send, () => T0, w.core);
-  r = await flush(r.remaining, w.send, () => T0 + LOOK_MS, w.core);
+  w = then(STILL_WORKING);
+  r = await flush([stuck, behind], w.send, () => T0, w.core, w.saves);
+  r = await flush(r.remaining, w.send, () => T0 + LOOK_MS, w.core, w.saves);
   assert.deepEqual(r.remaining, [{ ...stuck, reached: true, notCoreSince: T0, busy: { times: 1, until: T0 + LOOK_MS + BUSY_WAIT_MS } }]);
-  r = await flush(r.remaining, w.send, () => T0 + LOOK_MS + BUSY_WAIT_MS - 1, w.core);
-  assert.equal(w.sent.length, 2, 'not sent before the two minutes are over');
-  r = await flush(r.remaining, w.send, () => T0 + LOOK_MS + BUSY_WAIT_MS, w.core);
+  r = await flush(r.remaining, w.send, () => T0 + LOOK_MS + BUSY_WAIT_MS - 1, w.core, w.saves);
+  assert.equal(w.keys().filter((k) => k === stuck.key).length, 2, 'not sent before the two minutes are over');
+  r = await flush(r.remaining, w.send, () => T0 + LOOK_MS + BUSY_WAIT_MS, w.core, w.saves);
   assert.deepEqual(r.remaining, [{ ...stuck, reached: true, notCoreSince: T0, busy: { times: 1, until: T0 + LOOK_MS + BUSY_WAIT_MS } }], 'the page again: still the first time, and the 409 is still counted once');
-  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES, w.core);
+  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES, w.core, w.saves);
   assert.deepEqual(r.rejected.map((x) => [x.entry.key, 'notCore' in x]), [[stuck.key, true]]);
 });
 
@@ -257,7 +287,7 @@ test('a save that is held up alone meets, inside its ten minutes, a stretch in w
       const w = wire((entry) => (clock >= from && clock <= to ? stop : entry.key === stuck.key ? PAGE_403 : SAVED));
       const look = (queue: PendingSave[], at: number) => {
         clock = at;
-        return flush(queue, w.send, () => at, w.core);
+        return flush(queue, w.send, () => at, w.core, w.saves);
       };
       const held = answered ? { ...stuck, reached: true as const, notCoreSince: T0 } : { ...stuck, notCoreSince: T0 };
 
@@ -376,16 +406,18 @@ test('a 2xx that is not the core\'s at the press is the first such answer when t
   const worker = read('background.ts');
   assert.ok(worker.includes('      return waits(next.notCore && (await coreAnswers(server)) ? heldUpSince(next.entry, Date.now()) : next.entry, tabId, server, said, next.notCore);\n'), 'the press asks the core before the time is kept');
   assert.ok(worker.includes('const coreAnswers = async (server: string): Promise<boolean> => coreAnswered(await api.getMeta({ server, lang: lang() }));\n'), 'with GET /v1/meta, handed no credential');
-  assert.ok(worker.includes('    const r = await flush(queue, (entry) => replay(entry, (e) => send(conn, e)), Date.now, () => coreAnswers(server));\n'), 'and every look at the queue is handed the same question');
+  assert.ok(worker.includes('    const r = await flush(queue, (entry) => replay(entry, (e) => send(conn, e)), Date.now, () => coreAnswers(server), { last: await lastCoreSave(), reached: (at) => (coreSaveAt = at) });\n'), 'and every look at the queue is handed the same question (and, extension#110, the moment a save last reached the core)');
 
   /* the core could be reached at the press */
   const kept = heldUpSince(next.entry, T0);
   assert.deepEqual(kept, { ...pressed, reached: true, notCoreSince: T0 });
   assert.deepEqual(heldUpSince(kept, T0 + LOOK_MS), kept, 'a time that is kept is not moved');
+  /* extension#110: with a save that got the core's own answer at that moment or later (another press, say); with
+     none, it would wait on (the cases of extension#110) */
   let w = wire(() => PAGE_403);
-  let r = await flush([kept], w.send, () => T0 + TEN_MINUTES - 1, w.core);
+  let r = await flush([kept], w.send, () => T0 + TEN_MINUTES - 1, w.core, { last: T0 });
   assert.deepEqual(r.remaining, [kept], 'not yet');
-  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES, w.core);
+  r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES, w.core, { last: T0 });
   assert.deepEqual(r.rejected, [{ entry: kept, notCore: true }], 'ten minutes after the press');
 
   /* the core could not be reached at the press: the save waits without a time, for as long as that lasts */
@@ -398,9 +430,9 @@ test('a 2xx that is not the core\'s at the press is the first such answer when t
   const T1 = T0 + 3 * TEN_MINUTES + LOOK_MS;
   r = await flush(r.remaining, w.send, () => T1, w.core);
   assert.deepEqual(r.remaining, [{ ...next.entry, notCoreSince: T1 }], 'the first look at which the core answers: the ten minutes run from there');
-  r = await flush(r.remaining, w.send, () => T1 + TEN_MINUTES - 1, w.core);
+  r = await flush(r.remaining, w.send, () => T1 + TEN_MINUTES - 1, w.core, { last: T1 });
   assert.equal(r.rejected.length, 0);
-  r = await flush(r.remaining, w.send, () => T1 + TEN_MINUTES, w.core);
+  r = await flush(r.remaining, w.send, () => T1 + TEN_MINUTES, w.core, { last: T1 });
   assert.deepEqual(r.rejected, [{ entry: { ...next.entry, notCoreSince: T1 }, notCore: true }]);
 
   /* the other ways into the queue at the press set no time: no answer, a 5xx, a 409 */
@@ -433,10 +465,11 @@ test('a queued page whose selected text goes out by itself, and that text is ans
     if (e.key === behind.key) return { kind: 'answered', result: NEW };
     return e.request.kind === 'link' ? { kind: 'answered', result: THERE } : { kind: 'refused', status: 403, code: '', at: 'save', reason: 'A sentence that is not the core\'s.' };
   };
-  let r = await flush([page, behind], (entry) => replay(entry, send), () => T0, async () => true);
+  const kept = keeping();
+  let r = await flush([page, behind], (entry) => replay(entry, send), () => T0, async () => true, kept.saves);
   assert.deepEqual(sent, [page.key, `${page.key}:selection`, behind.key]);
   assert.deepEqual(r, { remaining: [{ ...page, reached: true, notCoreSince: T0 }], sent: 1, rejected: [], stopped: 'later' });
-  r = await flush(r.remaining, (entry) => replay(entry, send), () => T0 + TEN_MINUTES, async () => true);
+  r = await flush(r.remaining, (entry) => replay(entry, send), () => T0 + TEN_MINUTES, async () => true, kept.saves);
   assert.deepEqual(sent.slice(3), [page.key, `${page.key}:selection`], 'both go out once more, under the same two keys');
   assert.deepEqual(r.rejected, [{ entry: { ...page, reached: true, notCoreSince: T0 }, notCore: true }], 'one ending, for the page as it was queued; nothing of the sentence that came is carried');
 });
@@ -603,4 +636,181 @@ test('nothing that came with somebody else\'s answer is carried on, and what is 
     assert.ok(words.why_status?.message, `${lang}: the words are there`);
     assert.deepEqual(Object.keys(words).filter((name) => /not_?core/i.test(name)), ['queued_not_core'], `${lang}: no name was added for this ending (the one that is there is said at the press: extension#29)`);
   }
+});
+
+// extension#110: GET /v1/meta answered by the core shows that a GET gets through, not that a save does. A save whose
+// ten minutes are over is ended only when a save has got the core's own answer since it was first held up; until
+// then it waits on, is passed over and is sent at every look, as before.
+
+test('a save that is held up alone is ended at ten minutes when another save got the core\'s own answer after it was first held up, at a look or at a press, saved or refused by the core; a save the core answered before that does not count (extension#110)', async () => {
+  const [stuck, other] = [save(1), save(2)];
+  /* at a look: the other save is in the queue at the second look, and the core itself answers it */
+  for (const [how, answer] of Object.entries({ 'saved by the core': SAVED, 'refused by the core': REFUSED })) {
+    const w = wire((entry) => (entry.key === other.key ? answer : PAGE_403));
+    let r = await flush([stuck], w.send, () => T0, w.core, w.saves);
+    const held = { ...stuck, reached: true as const, notCoreSince: T0 };
+    assert.deepEqual([r.remaining, w.moments], [[held], []], `${how}: held up; no save has reached the core, so no moment is handed back`);
+    r = await flush([...r.remaining, other], w.send, () => T0 + LOOK_MS, w.core, w.saves);
+    assert.deepEqual(w.moments, [T0 + LOOK_MS], `${how}: the look at which the core answered a save hands back the moment, once: when that look was over`);
+    assert.deepEqual([r.remaining, r.rejected.filter((x) => 'notCore' in x)], [[held], []], `${how}: the one held up waits on`);
+    r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES - 1, w.core, w.saves);
+    assert.deepEqual(r, { remaining: [held], sent: 0, rejected: [], stopped: 'later' }, `${how}: one millisecond before its ten minutes are over it waits`);
+    r = await flush(r.remaining, w.send, () => T0 + TEN_MINUTES, w.core, w.saves);
+    assert.deepEqual(r, { remaining: [], sent: 0, rejected: [{ entry: held, notCore: true }], stopped: 'empty' }, `${how}: ended at ten minutes, as one save that was not saved`);
+    assert.deepEqual(w.moments, [T0 + LOOK_MS], `${how}: a look at which the core answered no save hands back nothing`);
+    assert.deepEqual(w.keys().filter((k) => k === stuck.key).length, 4, `${how}: it was sent at every look`);
+  }
+  /* at a press: the worker keeps the moment itself (background.ts, `deliver`), and the look is handed it. The moment
+     counts from the time the save was first held up on, that time included */
+  const held = { ...stuck, reached: true as const, notCoreSince: T0 };
+  for (const [last, ends] of [[T0 + TEN_MINUTES, true], [T0 + 1, true], [T0, true], [T0 - 1, false], [1, false]] as const) {
+    const w = wire(() => PAGE_403);
+    const r = await flush([held], w.send, () => T0 + TEN_MINUTES, w.core, { last });
+    assert.deepEqual(r, ends ? { remaining: [], sent: 0, rejected: [{ entry: held, notCore: true }], stopped: 'empty' } : { remaining: [held], sent: 0, rejected: [], stopped: 'later' }, `a save reached the core at ${last - T0} ms from the first such answer`);
+    assert.deepEqual([w.keys(), w.metas.length], [[stuck.key], 1], 'sent once at that look either way, and the core asked once whether it can be reached');
+  }
+});
+
+test('the core answers GET /v1/meta and every save is answered by something that is not the core: no save is ended, at ten minutes or hours later, and none is told of; every save is still sent at every look, in its order, under its own key; when the way is open again they are all saved, as they were queued (extension#110)', async () => {
+  const HOURS = 6 * 60 * 60 * 1000;
+  /* what is kept as the moment a save last reached the core, when none has since these were held up */
+  const NO_MOMENT_SINCE: Record<string, unknown> = {
+    'nothing is kept': undefined,
+    'a save reached the core before these were held up': T0 - 1,
+    'what is kept is not a number': 'yesterday',
+    'what is kept is not a time': Number.NaN,
+    'what is kept has no end': Number.POSITIVE_INFINITY,
+    'what is kept lies ahead of the clock': T0 + 2 * HOURS,
+  };
+  for (const [what, answer] of Object.entries(NOT_THE_CORE)) {
+    for (const [kept, last] of Object.entries(NO_MOMENT_SINCE)) {
+      const queue = [save(1, { request: { kind: 'link', url: 'https://example.com/made-up-1', title: 'A made-up page 1', text: 'Some made-up words that were selected.', entry: 'toolbar' } }), save(2), save(3)];
+      let open = false;
+      const w = wire(() => (open ? SAVED : answer));
+      const moments: number[] = [];
+      const saves = { last: last as number | undefined, reached: (at: number) => void moments.push(at) };
+      const held = queue.map((e) => ({ ...e, reached: true as const, notCoreSince: T0 }));
+      let r = await flush(queue, w.send, () => T0, w.core, saves);
+      let looks = 1;
+      for (const at of [T0 + LOOK_MS, T0 + TEN_MINUTES - 1, T0 + TEN_MINUTES, T0 + TEN_MINUTES + LOOK_MS, T0 + 2 * TEN_MINUTES, T0 + HOURS]) {
+        r = await flush(r.remaining, w.send, () => at, w.core, saves);
+        looks++;
+        assert.deepEqual(r, { remaining: held, sent: 0, rejected: [], stopped: 'later' }, `${what}, ${kept}: ${at - T0} ms after the first such answer nothing is ended, and every save keeps its place and its time`);
+      }
+      assert.deepEqual(w.keys(), Array.from({ length: looks }, () => queue.map((e) => e.key)).flat(), `${what}, ${kept}: every save was sent at every look, in its order`);
+      assert.deepEqual([w.metas.length, moments], [looks, []], `${what}, ${kept}: the core was asked once a look, and no look handed back a moment`);
+      /* the way is open again: all of them are saved at the next look, as they were queued */
+      open = true;
+      r = await flush(r.remaining, w.send, () => T0 + HOURS + LOOK_MS, w.core, saves);
+      assert.deepEqual(r, { remaining: [], sent: 3, rejected: [], stopped: 'empty' }, `${what}, ${kept}: all saved`);
+      assert.deepEqual(w.sent.slice(-3).map((s) => [s.key, s.head, JSON.parse(s.body)]), queue.map((e) => [e.key, e.key, e.request]), `${what}, ${kept}: each under its own key, with all it was queued with, the selected text too`);
+      assert.deepEqual(moments, [T0 + HOURS + LOOK_MS], `${what}, ${kept}: and that look hands back the moment`);
+    }
+  }
+});
+
+test('the first look at which the core itself answers a save ends, at that look, every save whose ten minutes are over and that is answered at it as before, whether the answered save stands before, between or behind them, and also when the look then stops; a save whose ten minutes are not over waits for its own (extension#110)', async () => {
+  const [a, b, c] = [save(1), save(2), save(3)];
+  const L = T0 + TEN_MINUTES + TEN_MINUTES / 2;
+  /** Every save is answered by a page from T0 on, past ten minutes; then, at the look at `L`, `opens` says what
+      comes back for each */
+  const until = async (opens: (entry: PendingSave) => Body | typeof NOTHING, queue: PendingSave[] = [a, b, c]) => {
+    let open = false;
+    const w = wire((entry) => (open ? opens(entry) : PAGE_403));
+    let r = await flush(queue, w.send, () => T0, w.core, w.saves);
+    for (const at of [T0 + TEN_MINUTES, T0 + TEN_MINUTES + LOOK_MS]) {
+      r = await flush(r.remaining, w.send, () => at, w.core, w.saves);
+      assert.deepEqual([r.rejected, r.remaining.map((e) => [e.key, e.notCoreSince]), w.moments], [[], queue.map((e) => [e.key, T0]), []], 'ten minutes are over and no save has reached the core: none is ended');
+    }
+    open = true;
+    return { w, r: await flush(r.remaining, w.send, () => L, w.core, w.saves) };
+  };
+  const ended = (e: PendingSave) => ({ entry: { ...e, reached: true, notCoreSince: T0 }, notCore: true });
+  /* the save the core answers stands first, in the middle, last */
+  for (const first of [a, b, c]) {
+    const { w, r } = await until((entry) => (entry.key === first.key ? SAVED : PAGE_403));
+    assert.deepEqual(r, { remaining: [], sent: 1, rejected: [a, b, c].filter((e) => e !== first).map(ended), stopped: 'empty' }, `${first.key} is saved: the two others are ended at that look, in their order`);
+    assert.deepEqual(w.moments, [L], 'and the look hands back the moment');
+  }
+  /* the core refuses the one in the middle: the three endings are told in the order the saves were sent */
+  let { w, r } = await until((entry) => (entry.key === b.key ? REFUSED : PAGE_403));
+  assert.deepEqual(r, { remaining: [], sent: 0, rejected: [ended(a), { entry: { ...b, reached: true, notCoreSince: T0 }, reason: 'The text is too long.' }, ended(c)], stopped: 'empty' });
+  assert.deepEqual(w.moments, [L]);
+  /* the look stops at the third (nothing comes back) after the core saved the second: the first is ended */
+  ({ w, r } = await until((entry) => (entry.key === a.key ? PAGE_403 : entry.key === b.key ? SAVED : NOTHING)));
+  assert.deepEqual([r.sent, r.rejected, r.remaining.map((e) => e.key), r.stopped, w.moments], [1, [ended(a)], [c.key], 'later', [L]]);
+  /* the look stops at the second before the core answered any save: nothing is ended, and the first keeps its time */
+  ({ w, r } = await until((entry) => (entry.key === a.key ? PAGE_403 : NOTHING)));
+  assert.deepEqual([r.sent, r.rejected, r.remaining.map((e) => [e.key, e.notCoreSince]), r.stopped, w.moments], [0, [], [[a.key, T0], [b.key, T0], [c.key, T0]], 'later', []]);
+  /* one that was first held up a minute before that look is not ended at it: it waits for its own ten minutes, and
+     is ended then, the core having answered a save since it was held up */
+  const late = save(4);
+  const held = { ...late, reached: true as const, notCoreSince: L - 60_000 };
+  w = wire((entry) => (entry.key === c.key ? SAVED : PAGE_403));
+  r = await flush([a], w.send, () => T0, w.core, w.saves);
+  r = await flush([...r.remaining, late], w.send, () => L - 60_000, w.core, w.saves);
+  assert.deepEqual([r.rejected, r.remaining.map((e) => [e.key, e.notCoreSince]), w.moments], [[], [[a.key, T0], [late.key, L - 60_000]], []]);
+  r = await flush([...r.remaining, c], w.send, () => L, w.core, w.saves);
+  assert.deepEqual([r, w.moments], [{ remaining: [held], sent: 1, rejected: [ended(a)], stopped: 'later' }, [L]]);
+  r = await flush(r.remaining, w.send, () => L - 60_000 + TEN_MINUTES - 1, w.core, w.saves);
+  assert.deepEqual([r.rejected, r.remaining], [[], [held]], 'not before its own ten minutes are over');
+  r = await flush(r.remaining, w.send, () => L - 60_000 + TEN_MINUTES, w.core, w.saves);
+  assert.deepEqual([r.rejected, r.remaining, w.moments], [[{ entry: held, notCore: true }], [], [L]]);
+});
+
+test('what counts as a save that reached the core is the core\'s own answer to it, saved or refused, its own 409 and its own 401 too; no answer, a 5xx, a 429 and somebody else\'s answer do not count; the worker keeps the moment at a press and at a look, in memory and not among what it writes to disk (extension#110)', async () => {
+  /* read here and not at the top, so that this case alone says so where the two are not there */
+  const { fromCore, coreAnsweredSave } = await import('../../src/lib/queue.ts');
+  const outcomes: [SendOutcome, boolean][] = [
+    [{ kind: 'done' }, true],
+    [{ kind: 'rejected', reason: 'The text is too long.' }, true],
+    [{ kind: 'busy' }, true],
+    [{ kind: 'unauthorized' }, true],
+    [{ kind: 'later' }, false],
+    [{ kind: 'later', reached: true }, false],
+    [{ kind: 'not_core' }, false],
+  ];
+  for (const [out, counts] of outcomes) assert.equal(fromCore(out), counts, JSON.stringify(out));
+  const refused = (status: number, code = '', at: 'asset' | 'save' = 'save'): Answer => ({ kind: 'refused', status, code, at, reason: 'A made-up sentence.' });
+  const pressed: [Answer, boolean][] = [
+    [{ kind: 'answered', result: { status: 'saved', item_id: 'itm_made_up', message_key: 'saved', message: 'Saved.' } }, true],
+    [{ kind: 'answered', result: { status: 'duplicate', item_id: 'itm_made_up', message_key: 'duplicate', message: 'Already saved.' } }, true],
+    [refused(422, 'too_long'), true],
+    [refused(413, 'too_large', 'asset'), true],
+    [refused(409, 'conflict'), true],
+    [refused(401, 'unauthorized'), true],
+    [refused(0), false],
+    [refused(503, 'unavailable'), false],
+    [refused(502), false],
+    [refused(429, 'rate_limited'), false],
+    [refused(403), false],
+    [refused(401), false],
+    [refused(200), false],
+  ];
+  for (const [answer, counts] of pressed) assert.equal(coreAnsweredSave(answer), counts, JSON.stringify(answer));
+  /* a look: the core's own 409 and its own 401 to a queued save hand back the moment like a saved one */
+  for (const answer of [STILL_WORKING, REVOKED]) {
+    const w = wire(() => answer);
+    await flush([save(1)], w.send, () => T0, w.core, w.saves);
+    assert.deepEqual(w.moments, [T0], String(answer.status));
+  }
+  for (const answer of [NOTHING, CORE_503, CORE_429, A_502_PAGE, PAGE_403] as const) {
+    const w = wire(() => answer);
+    await flush([save(1), save(2)], w.send, () => T0, w.core, w.saves);
+    assert.deepEqual(w.moments, [], answer === NOTHING ? 'nothing' : String(answer.status));
+  }
+  /* the worker: the moment is read for the look where the queue is read for it, kept before what is left of the
+     queue is written, and kept at a press the core answered */
+  const worker = read('background.ts');
+  const look = worker.slice(worker.indexOf('async function flushQueue('), worker.indexOf('async function notConnected('));
+  const lines = ['  let coreSaveAt: number | undefined;\n', '  const report = await withQueue(async (queue) => {\n', ', { last: await lastCoreSave(), reached: (at) => (coreSaveAt = at) });\n', '    if (coreSaveAt !== undefined) await coreSavedAt(coreSaveAt);\n', '    return { queue: r.remaining, value: r };\n'];
+  for (const line of lines) assert.ok(look.includes(line), line);
+  assert.deepEqual(lines.map((line) => look.indexOf(line)), lines.map((line) => look.indexOf(line)).sort((x, y) => x - y), 'in this order');
+  assert.ok(worker.includes('  if (coreAnsweredSave(sent)) await coreSavedAt(Date.now());\n'), 'the press');
+  /* kept in memory for as long as the browser runs, as what waits for an answer is; nothing is added to what is
+     written to disk, and no page of the extension reads it */
+  assert.ok(worker.includes("  chrome.storage.session.get('lastCoreSaveAt').then(\n"), 'read from what is kept in memory');
+  assert.ok(worker.includes('const coreSavedAt = (at: number): Promise<void> => chrome.storage.session.set({ lastCoreSaveAt: at }).catch(() => {});\n'), 'and kept there');
+  assert.equal(worker.split('lastCoreSaveAt').length - 1, 4, 'named in those two and nowhere else in the worker');
+  for (const file of ['lib/store.ts', 'options.ts', 'page.ts']) assert.ok(!read(file).includes('lastCoreSaveAt'), `${file} does not name it`);
 });

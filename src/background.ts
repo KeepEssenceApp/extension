@@ -16,6 +16,8 @@
      asked GET /v1/meta), stays where it is and the ones behind it go out past it; answered so
      again ten minutes after the first time, it is ended and said to be not saved. When the
      core cannot be reached either, the whole queue waits, and nothing is ended (extension#33).
+     Nor is it ended while no save has reached the core since its ten minutes began: the
+     core's answer to GET /v1/meta does not show that a save gets through (extension#110).
    - A queued page that carried selected text and is answered "already saved" when it goes out:
      the selected text is saved as an item of its own, by the step a press that is answered at
      once takes (extension#39). Nothing is said then, and no page is gone into: nobody pressed
@@ -34,7 +36,7 @@ import { imageAsLink, menuTarget, MENUS, nameOf, pageProblem, pageRequest, type 
 import { keyed } from './lib/key.ts';
 import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
 import { keptAt, lineOf, withLine, withoutLine } from './lib/notsaved.ts';
-import { coreAnswered, enqueue, flush, heldUpSince, onDirect, replay, selectionLeft, type Answer, type Ended, type Refusal } from './lib/queue.ts';
+import { coreAnswered, coreAnsweredSave, enqueue, flush, heldUpSince, onDirect, replay, selectionLeft, type Answer, type Ended, type Refusal } from './lib/queue.ts';
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
 import type { Meta, NotSaved, PendingSave, SaveRequest } from './lib/types.ts';
@@ -319,19 +321,36 @@ const ended = async (x: Ended, server: string): Promise<void> => {
     core that is closed for every save. */
 const coreAnswers = async (server: string): Promise<boolean> => coreAnswered(await api.getMeta({ server, lang: lang() }));
 
+/** extension#110: when a save last got the core's own answer, saved or refused by it, at a press or at a look at
+    the queue (lib/queue.ts, `CoreSaves`). A time and nothing else: nothing of a save is in it. It is kept in memory
+    for as long as the browser runs, as what waits for an answer is (`ask`), so nothing is added to what this
+    extension writes to disk. When the browser starts again there is no moment until a save reaches the core, and
+    until then no save that is held up is ended. A moment that cannot be read or kept is no moment. */
+const lastCoreSave = (): Promise<number | undefined> =>
+  chrome.storage.session.get('lastCoreSaveAt').then(
+    (kept) => (kept as { lastCoreSaveAt?: number }).lastCoreSaveAt,
+    () => undefined,
+  );
+const coreSavedAt = (at: number): Promise<void> => chrome.storage.session.set({ lastCoreSaveAt: at }).catch(() => {});
+
 /** Sends what is waiting, silently. Only a save that ended without being saved is spoken about.
     extension#41: a queued page that carried selected text and is answered "already saved" has that text sent
     after it, as an item of its own (lib/queue.ts, `replay`). That is silent too, whatever the core answers, and
     nothing on this path goes into a page or asks the browser about one: nobody pressed anything, and a page is
-    only ever gone into after a press. */
+    only ever gone into after a press.
+    extension#110: the look is handed the moment a save last got the core's own answer (`lastCoreSave`), and
+    when the core itself answered a save at this look, the moment the look hands back is kept in its place, before
+    what is left of the queue is written (lib/queue.ts, `CoreSaves`). No request is made for it. */
 async function flushQueue(): Promise<void> {
   const server = await serverAddress();
   const { credential } = await read('credential');
   if (!credential) return;
   const conn: api.Conn = { server, lang: lang(), credential };
+  let coreSaveAt: number | undefined;
   const report = await withQueue(async (queue) => {
     if (!queue.length) return { queue, value: null };
-    const r = await flush(queue, (entry) => replay(entry, (e) => send(conn, e)), Date.now, () => coreAnswers(server));
+    const r = await flush(queue, (entry) => replay(entry, (e) => send(conn, e)), Date.now, () => coreAnswers(server), { last: await lastCoreSave(), reached: (at) => (coreSaveAt = at) });
+    if (coreSaveAt !== undefined) await coreSavedAt(coreSaveAt);
     return { queue: r.remaining, value: r };
   });
   if (!report) return;
@@ -377,6 +396,8 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
   const { credential } = await read('credential');
   if (!credential) return notConnected(tabId, entry, server, said);
   const sent = await send({ server, lang: lang(), credential }, entry);
+  /* extension#110: the core itself answered this save, saved or refused: that moment is kept (lib/queue.ts, `CoreSaves`) */
+  if (coreAnsweredSave(sent)) await coreSavedAt(Date.now());
   if (sent.kind === 'answered') {
     /* extension#39: the page was saved before, and the press carried a selection. The core added nothing of that
        request, so "already saved" alone would be said while the selected text is nowhere. The selection goes out by

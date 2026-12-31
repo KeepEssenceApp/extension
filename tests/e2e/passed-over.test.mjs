@@ -38,11 +38,21 @@
         is said, no line, no "!"; once the core answers, all five are saved in the order they were pressed, each
         whole, the text that was selected on one of the pages too
      8  a press that is answered by a 2xx that is not the core's: with the core answering GET /v1/meta the save
-        waits with the time of the press and is ended ten minutes after it; with GET /v1/meta answered by the same
-        page it waits without a time, a look keeps none, and once the core answers it is saved
+        waits with the time of the press; ten minutes after it, it waits on while no save has got the core's own
+        answer since (extension#110), and is ended once one has; with GET /v1/meta answered by the same page it
+        waits without a time, a look keeps none, and once the core answers it is saved
+
+   extension#110. GET /v1/meta answered by the core shows that a GET gets through, not that a save does. A save
+   whose ten minutes are over is ended only when a save has got the core's own answer since it was first held up.
+
+     9  the core answers GET /v1/meta and every save is answered by somebody else's page, for longer than ten
+        minutes: no save is ended, nothing is said, no line, no "!"; every save is still sent at every look, in
+        its order; once the saves get through again, all are saved in the order they were pressed, each whole,
+        the selected text too
 
    No case waits ten minutes: the time kept with the save is put back in what is stored, as the cases of the 409
-   give-up put the count of 409s where five of them leave it (tests/e2e/not-saved-lines.test.mjs).
+   give-up put the count of 409s where five of them leave it (tests/e2e/not-saved-lines.test.mjs). The moment a
+   save last got the core's own answer is kept too, and is put back with it when it has to be (`putBack`).
 
    No system notification can be raised by this file: what the extension would hand to the browser's notifications
    is noted instead of shown (`QUIET`, put in place again before every step in the worker). Made-up titles and
@@ -239,23 +249,32 @@ const closeAll = async (pages) => {
   for (const p of pages) await p.page.close().catch(() => {});
 };
 
+/** In the worker: the time kept with the save of each of these addresses is put `back` back in what is stored.
+    Returns the time now kept with them, or null when one of them has left the queue.
+    extension#110: the moment a save last got the core's own answer is kept too (`lastCoreSaveAt`, in memory for as
+    long as the browser runs), and whether a save is ended depends on which of the two is the earlier. Putting the one back must not turn them around: when
+    no save has reached the core since these were first held up, the moment is put back as well, to just before the
+    time now kept. When one has, the moment stays where it is: it is later than that time before and after. */
+const putBack = async ([urls, back]) => {
+  const { queue = [] } = await chrome.storage.local.get('queue');
+  const { lastCoreSaveAt: moment } = await chrome.storage.session.get('lastCoreSaveAt');
+  const these = queue.filter((q) => urls.includes(q.request.url));
+  if (these.length < urls.length) return null;
+  const to = Date.now() - back;
+  const reachedSince = Number.isFinite(moment) && these.every((e) => Number.isFinite(e.notCoreSince) && moment >= e.notCoreSince);
+  for (const e of these) e.notCoreSince = to;
+  if (Number.isFinite(moment) && !reachedSince && moment >= to) await chrome.storage.session.set({ lastCoreSaveAt: to - 1 });
+  await chrome.storage.local.set({ queue });
+  return to;
+};
+
 /** The ten minutes are not waited out: the time kept with the save of this address is put `ago` back in what is
-    stored, and the queue is looked at until the save was sent once more. A look that was under way when the time
-    was put back may write the time it had read over it: then it is put back again. Returns the save as it then
-    waits, or null when it has left the queue. */
+    stored (`putBack`), and the queue is looked at until the save was sent once more. A look that was under way when
+    the time was put back may write the time it had read over it: then it is put back again. Returns the save as it
+    then waits, or null when it has left the queue. */
 async function lookedAtWithItsTimePutBack(pageUrl, ago) {
   for (let round = 0; round < 5; round++) {
-    const wanted = await inWorker(
-      async ([u, back]) => {
-        const { queue = [] } = await chrome.storage.local.get('queue');
-        const e = queue.find((q) => q.request.url === u);
-        if (!e) return null;
-        e.notCoreSince = Date.now() - back;
-        await chrome.storage.local.set({ queue });
-        return e.notCoreSince;
-      },
-      [pageUrl, ago],
-    );
+    const wanted = await inWorker(putBack, [[pageUrl], ago]);
     if (wanted === null) return null;
     const sent = savesOf(pageUrl).length;
     await wake();
@@ -266,6 +285,23 @@ async function lookedAtWithItsTimePutBack(pageUrl, ago) {
     if (now.notCoreSince === wanted) return now;
   }
   throw new Error('the time that was put back was written over five times');
+}
+
+/** The same for saves that are held up together: the time of each is put `ago` back, and the queue is looked at
+    until each of them was sent once more. Returns the queue as it then is. */
+async function lookedAtWithTheirTimesPutBack(pages, ago) {
+  for (let round = 0; round < 5; round++) {
+    const wanted = await inWorker(putBack, [pages.map((p) => p.url), ago]);
+    if (wanted === null) return queue();
+    const sent = pages.map((p) => savesOf(p.url).length);
+    await wake();
+    await until('each of them to be sent once more', () => pages.every((p, i) => savesOf(p.url).length > sent[i]));
+    await sleep(500); // the look that sent them writes what is left
+    const now = await queue();
+    const theirs = now.filter((q) => pages.some((p) => p.url === q.request.url));
+    if (theirs.length < pages.length || theirs.every((q) => q.notCoreSince === wanted)) return now;
+  }
+  throw new Error('the times that were put back were written over five times');
 }
 
 /** every case starts from the same place: the core answers, connected, nothing waiting, no line, no mark */
@@ -679,7 +715,7 @@ for (const [what, answer, slug] of NOT_THE_CORE.slice(0, 2)) {
 
 /* ---------------------------------------------------------------- 8 */
 
-test('a press that is answered by a 2xx that is not the core\'s: with the core itself answering GET /v1/meta, the save waits with the time of the press and is ended ten minutes after it; with GET /v1/meta answered by the same page, it waits without a time, a look keeps none either, and once the core answers it is saved (extension#33)', T, async () => {
+test('a press that is answered by a 2xx that is not the core\'s: with the core itself answering GET /v1/meta, the save waits with the time of the press; ten minutes after it, it waits on while no save has got the core\'s own answer since, and is ended once one has; with GET /v1/meta answered by the same page, it waits without a time, a look keeps none either, and once the core answers it is saved (extension#33, extension#110)', T, async () => {
   await fromTheStart();
   const pages = [];
   const open = async (name) => {
@@ -708,6 +744,17 @@ test('a press that is answered by a 2xx that is not the core\'s: with the core i
     assert.equal(kept.reached, true);
     assert.ok(Number.isFinite(kept.notCoreSince) && kept.notCoreSince >= pressed - 1000 && kept.notCoreSince <= Date.now() + 1000, `the time of the press is kept with it: ${kept.notCoreSince}`);
     assert.deepEqual([await wouldNotify(), (await stored('notSaved')) ?? [], await mark()], [[], [], '']);
+    /* extension#110: ten minutes after the press, answered so again, and no save has got the core's own answer
+       since the press: it waits on, and nothing is said */
+    const waitsOn = await lookedAtWithItsTimePutBack(alone.url, TEN_MINUTES + 1000);
+    assert.ok(waitsOn, 'ten minutes after the press, with no save answered by the core since: it waits on');
+    assert.deepEqual([waitsOn.key, waitsOn.reached], [alone.key, true]);
+    assert.deepEqual([await wouldNotify(), (await stored('notSaved')) ?? [], await mark(), await card()], [[], [], '', NO_LINES], 'nothing is said: no notification, no line, no "!"');
+    /* another page is pressed, and the core saves it: now a save has reached the core since this one was held up */
+    backend.fake.state.inFront = onlyFor(A_200_PAGE, alone.url);
+    const other = await open('pressed-and-saved-meanwhile');
+    await press(other.page);
+    assert.deepEqual(await sentences(other.page, 2500), [say('saved')], 'the other page is saved by the core');
     /* ten minutes after the press, answered so again: ended */
     assert.equal(await lookedAtWithItsTimePutBack(alone.url, TEN_MINUTES + 1000), null, 'it has left the queue');
     await until('the line', async () => (await card()).rows.length === 1, 10000);
@@ -747,6 +794,72 @@ test('a press that is answered by a 2xx that is not the core\'s: with the core i
     assert.deepEqual([(await wouldNotify()).length, (await stored('notSaved')) ?? [], await mark()], [1, [], '']);
   } finally {
     backend.fake.state.inFront = null;
+    await closeAll(pages);
+  }
+});
+
+/* ---------------------------------------------------------------- 9 */
+
+test('the core answers GET /v1/meta and every save is answered by somebody else\'s page, for longer than ten minutes: no save is ended, nothing is said, no line, no "!"; every save is still sent at every look, in its order; once the saves get through again, all of them are saved in the order they were pressed, each whole, the selected text too (extension#110)', T, async () => {
+  await fromTheStart();
+  await until('the rules the core served to be kept (a press with selected text is held to them)', async () => Boolean((await stored('meta'))?.meta?.shared_rules?.secret_like));
+  const asIs = async () => [await wouldNotify(), (await stored('notSaved')) ?? [], await mark(), await card()];
+  const names = ['blocked-first', 'blocked-selected', 'blocked-third'];
+  const pages = await waiting(names, forEverySave(A_403_PAGE), { select: [names[1]] });
+  try {
+    const [first, selected, third] = pages;
+    const asPressed = new Map((await queue()).map((q) => [q.key, q.request]));
+    assert.equal(asPressed.get(selected.key).text, selected.text, 'the page that was pressed with words selected waits with those words');
+    assert.ok(selected.text.length > 20, 'and they are a paragraph');
+    /** a look, whole: the three saves in their order, each under its key, and GET /v1/meta once, after the first */
+    const aLook = [saveOf(first), META_ASKED, saveOf(selected), saveOf(third)];
+    const askedAtWholeLooks = async () => {
+      await until('the look that is under way to be over', () => askedSince(pages.heard).length % aLook.length === 0, 5000).catch(() => {});
+      return askedSince(pages.heard);
+    };
+
+    /* the first look: each save is answered by the page, the core answers GET /v1/meta, each is given its time */
+    await wake();
+    await until('each of the three to be kept with a time', async () => {
+      const q = await queue();
+      return q.length === 3 && q.every((e) => Number.isFinite(e.notCoreSince));
+    });
+    await lineSays(await word('opt_queued_busy', '3'), 'the options page: three wait, and not for the network');
+    assert.deepEqual(await asIs(), [[], [], '', NO_LINES], 'nothing is said');
+
+    /* longer than ten minutes: eleven minutes after their times each is sent once more, and none is ended */
+    const kept = await lookedAtWithTheirTimesPutBack(pages, TEN_MINUTES + 60000);
+    assert.deepEqual(kept.map((q) => [q.key, q.reached]), pages.map((p) => [p.key, true]), 'eleven minutes after their times, with no save answered by the core since: the three wait on, in their order');
+    assert.deepEqual(await asIs(), [[], [], '', NO_LINES], 'nothing is ended and nothing is said: no notification, no line, no "!"');
+    /* and at the look after that one */
+    const sent = pages.map((p) => savesOf(p.url).length);
+    await wake();
+    await until('each of the three to be sent again', () => pages.every((p, i) => savesOf(p.url).length > sent[i]));
+    await sleep(1500); // the look writes what is left; what it would say would be there by now
+    const asked = await askedAtWholeLooks();
+    const left = await queue();
+    console.log(`# found, every save answered by a 403 page while the core answers GET /v1/meta, interface ${lang}: ${asked.length / aLook.length} look(s) asked ${JSON.stringify(asked.slice(0, aLook.length).map(([m, path]) => `${m} ${path}`))} each; in the queue ${JSON.stringify(left.map((q) => [q.request.url.split('/').pop(), q.reached, Math.round((Date.now() - q.notCoreSince) / 60000)]))} (minutes since its time); options page ${JSON.stringify(await queuedLine())}; said ${JSON.stringify((await asIs()).slice(0, 3))}; at the core ${keptAtTheCore(pages).length}`);
+    assert.ok(asked.length >= 3 * aLook.length, `three looks at the least: ${asked.length} requests`);
+    assert.deepEqual(asked, asked.map((_, i) => aLook[i % aLook.length]), 'every look: the three saves in their order, each under its key, and GET /v1/meta once, after the first, without a credential and without a key');
+    assert.deepEqual(left.map((q) => [q.key, q.reached, q.notCoreSince]), kept.map((q) => [q.key, true, q.notCoreSince]), 'the three wait as they did, each with the time it had');
+    assert.ok(left.every((q) => Date.now() - q.notCoreSince > TEN_MINUTES), 'and that time is more than ten minutes ago');
+    assert.deepEqual(await asIs(), [[], [], '', NO_LINES], 'still nothing is ended and nothing is said');
+    assert.deepEqual(keptAtTheCore(pages), [], 'and nothing of them is at the core');
+
+    /* the saves get through again: all three are saved at the next look, in the order they were pressed, each whole */
+    backend.fake.state.inFront = null;
+    await wake();
+    await until('all three to arrive', () => keptAtTheCore(pages).length === 3);
+    await until('the queue to be empty', async () => (await queue()).length === 0);
+    const arrived = keptAtTheCore(pages);
+    assert.deepEqual(arrived, pages.map((p) => asPressed.get(p.key)), 'at the core: the three, in the order they were pressed, each request as it was when it was pressed');
+    assert.deepEqual(arrived.map((r) => [r.url, r.title, r.text]), pages.map((p) => [p.url, p.title, p.text]), 'the address and the title of each, and the selected text of the one that had it');
+    assert.deepEqual(pages.map((p) => [...new Set(savesOf(p.url))]), pages.map((p) => [p.key]), 'each under the one key it was given at the press');
+    assert.deepEqual(await asIs(), [[], [], '', NO_LINES], 'saved is saved: nothing is said');
+    console.log(`# found, the saves get through again, interface ${lang}: at the core ${JSON.stringify(arrived.map((r) => [r.url.split('/').pop(), typeof r.text === 'string' ? `${r.text.length} characters selected` : 'no text']))}; in the queue ${(await queue()).length}`);
+  } finally {
+    backend.fake.state.inFront = null;
+    await startTheCore();
     await closeAll(pages);
   }
 });
