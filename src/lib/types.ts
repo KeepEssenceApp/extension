@@ -87,6 +87,11 @@ export interface PendingSave {
   /** Set while it waits because something answered the last time it was sent and could not take it just now (5xx,
       429, 409, or an answer that is not the core's): it does not wait for the network, nor to be connected. */
   reached?: true;
+  /** extension#33. Set the first time what answered this save was not the core (a 4xx without the core's
+      `error.code`, or a 2xx that is not the core's success) while the core itself could be reached: when that
+      was. It is not changed afterwards, whatever answers later. A save that is answered so again ten minutes after
+      it, or later, with the core reachable, is ended and said to be not saved (lib/queue.ts, NOT_CORE_GIVE_UP_MS). */
+  notCoreSince?: number;
 }
 
 /** extension#31. What is kept of a save that ended without being saved, for its line on the options page: the title

@@ -11,8 +11,11 @@
    - "Saved" is said only after the core answered. A save that could not leave, or that the core
      could not answer just now (5xx, 429, or 409 while it still works on the same key), is queued
      in chrome.storage.local and the sentence says so; it goes out later, silently. Only the
-     core's own refusal ends a save: an answer that is not the core's never removes a queued one
-     (extension#13, extension#14).
+     core's own refusal ends a save at once (extension#13, extension#14). A queued one that
+     something else answers in the core's place, while the core itself can be reached (it is
+     asked GET /v1/meta), stays where it is and the ones behind it go out past it; answered so
+     again ten minutes after the first time, it is ended and said to be not saved. When the
+     core cannot be reached either, the whole queue waits, and nothing is ended (extension#33).
    - A queued page that carried selected text and is answered "already saved" when it goes out:
      the selected text is saved as an item of its own, by the step a press that is answered at
      once takes (extension#39). Nothing is said then, and no page is gone into: nobody pressed
@@ -31,7 +34,7 @@ import { imageAsLink, menuTarget, MENUS, nameOf, pageProblem, pageRequest, type 
 import { keyed } from './lib/key.ts';
 import { closed, langOf, led, sentence, sentenceInstead, toneOf, type Outcome, type Said, type Tone } from './lib/messages.ts';
 import { keptAt, lineOf, withLine, withoutLine } from './lib/notsaved.ts';
-import { enqueue, flush, onDirect, replay, selectionLeft, type Answer, type Ended, type Refusal } from './lib/queue.ts';
+import { coreAnswered, enqueue, flush, heldUpSince, onDirect, replay, selectionLeft, type Answer, type Ended, type Refusal } from './lib/queue.ts';
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
 import type { Meta, NotSaved, PendingSave, SaveRequest } from './lib/types.ts';
@@ -247,7 +250,7 @@ const keep = (entry: PendingSave) =>
 const tidyQueue = (): Promise<void> => withQueue(async (queue) => ({ queue, value: undefined })).catch(() => {});
 
 let retry: ReturnType<typeof setTimeout> | undefined;
-/** Looks at the queue again in a while. `notBefore`: the first save in it waits out a 409 until then. Never longer
+/** Looks at the queue again in a while. `notBefore`: a save in it waits out a 409 until then. Never longer
     than RETRY_MS at a time: the storage calls of each look keep the worker awake while something waits, and a look
     before that time sends nothing. */
 function retryLater(notBefore?: number): void {
@@ -300,12 +303,21 @@ const tidy = (): Promise<void> => withLines((kept) => kept).catch(() => {});
     so it is said where a page cannot show it (the mark on the button and a system notification).
     extension#31: the mark leaves after five seconds and the notification soon after, so the save also keeps a line
     on the options page, written before anything is said (lib/notsaved.ts says which saves and what is kept). A line
-    that could not be written does not keep the save from being said. */
+    that could not be written does not keep the save from being said.
+    extension#33: a save that ended because what answered it was still not the core after ten minutes (`notCore`)
+    is said as a save the core refused is, with this extension's own words for a reason: nothing that came with
+    somebody else's answer is shown. */
 const ended = async (x: Ended, server: string): Promise<void> => {
   const line = lineOf(x, Date.now());
   if (line) await withLines((kept) => withLine(kept, line)).catch(() => {});
-  return x.gaveUp ? gaveUp(undefined, x.entry) : tell(undefined, { type: 'failed', reason: x.reason }, server);
+  return x.gaveUp ? gaveUp(undefined, x.entry) : tell(undefined, { type: 'failed', reason: x.notCore ? t('why_status') : x.reason }, server);
 };
+
+/** extension#33. Can the core be reached right now? It is asked the one thing that needs no credential, and none
+    is sent with it: GET /v1/meta. Only the core's own answer says yes (lib/queue.ts, `coreAnswered`). Asked when a
+    save was answered by something that is not the core, to tell a save that is held up alone from a way to the
+    core that is closed for every save. */
+const coreAnswers = async (server: string): Promise<boolean> => coreAnswered(await api.getMeta({ server, lang: lang() }));
 
 /** Sends what is waiting, silently. Only a save that ended without being saved is spoken about.
     extension#41: a queued page that carried selected text and is answered "already saved" has that text sent
@@ -319,7 +331,7 @@ async function flushQueue(): Promise<void> {
   const conn: api.Conn = { server, lang: lang(), credential };
   const report = await withQueue(async (queue) => {
     if (!queue.length) return { queue, value: null };
-    const r = await flush(queue, (entry) => replay(entry, (e) => send(conn, e)));
+    const r = await flush(queue, (entry) => replay(entry, (e) => send(conn, e)), Date.now, () => coreAnswers(server));
     return { queue: r.remaining, value: r };
   });
   if (!report) return;
@@ -382,7 +394,9 @@ async function deliver(entry: PendingSave, tabId: number | undefined, server: st
   const next = onDirect(entry, sent, Date.now());
   switch (next.then) {
     case 'queue': // nothing came back; or the core cannot take it just now (5xx, 429, or 409: it still works on this key); or a 2xx that is not the core's
-      return waits(next.entry, tabId, server, said, next.notCore);
+      /* extension#33: a 2xx that is not the core's is the first answer of that kind, and its ten minutes run from
+         now, when the core can be reached now; when it cannot, no time is kept */
+      return waits(next.notCore && (await coreAnswers(server)) ? heldUpSince(next.entry, Date.now()) : next.entry, tabId, server, said, next.notCore);
     case 'unauthorized': // revoked on the devices page: this browser has to be allowed again
       await remove('credential', 'device');
       return notConnected(tabId, entry, server, said);

@@ -119,7 +119,7 @@ test('the selection\'s own save could not go out, or was refused: the queued sav
     [refused(0), { kind: 'later' }],
     [refused(503), { kind: 'later', reached: true }],
     [refused(429, 'rate_limited'), { kind: 'later', reached: true }],
-    [refused(200), { kind: 'later', reached: true }], // a 2xx that is not the core's
+    [refused(200), { kind: 'not_core' }], // a 2xx that is not the core's
     [refused(409, 'conflict'), { kind: 'busy' }],
     [refused(401, 'unauthorized'), { kind: 'unauthorized' }],
     [refused(400, 'bad_request', 'The text is too long.'), { kind: 'rejected', reason: 'The text is too long.' }],

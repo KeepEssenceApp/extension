@@ -160,7 +160,7 @@ test('every request the extension can make, made for a page, a link or a picture
   const types = read('lib/types.ts');
   assert.ok(types.includes("export interface SaveRequest {\n  kind: 'link' | 'text' | 'image';\n  url?: string;\n  title?: string;\n  text?: string;\n  asset_id?: string;\n  entry?: string;\n}\n"), 'the fields of a request');
   const pending = types.slice(types.indexOf('export interface PendingSave {'), types.indexOf('/** extension#31. What is kept of a save'));
-  assert.deepEqual([...pending.matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]), ['key', 'request', 'image', 'at', 'busy', 'reached'], 'the fields of a save that waits: its request is the one that holds an address');
+  assert.deepEqual([...pending.matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]), ['key', 'request', 'image', 'at', 'busy', 'reached', 'notCoreSince'], 'the fields of a save that waits: its request is the one that holds an address');
 });
 
 /** a queue as v1.4.2 stored it: the addresses as they came */

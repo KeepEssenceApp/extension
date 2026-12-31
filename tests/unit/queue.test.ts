@@ -108,21 +108,22 @@ test('a queued save answered 409 stays in the queue and nothing is reported as f
   assert.equal(sent.length, 2);
 });
 
-test('the saves behind one that waits out a 409 wait with it, and go out in order after it (extension#14)', async () => {
+test('the saves behind one that waits out a 409 do not wait with it: they go out at the same look, in order, and the one answered 409 keeps its place and its two minutes (extension#14, extension#33)', async () => {
   let clock = 0;
   const seen: string[] = [];
   const answers: SendOutcome[] = [BUSY, { kind: 'done' }, { kind: 'done' }, { kind: 'done' }];
   const send = async (e: PendingSave) => (seen.push(e.key), answers.shift()!);
   let r = await flush([save('a'), save('b'), save('c')], send, () => clock);
-  assert.deepEqual(seen, ['a']);
-  assert.deepEqual(r.remaining.map((e) => e.key), ['a', 'b', 'c']);
+  assert.deepEqual(seen, ['a', 'b', 'c'], 'b and c are sent past it, at the look in which it was answered 409');
+  assert.deepEqual(r.remaining.map((e) => e.key), ['a']);
+  assert.deepEqual([r.sent, r.stopped, r.notBefore], [2, 'later', TWO_MINUTES]);
   clock = TWO_MINUTES - 1;
   r = await flush(r.remaining, send, () => clock);
-  assert.deepEqual(seen, ['a'], 'b and c are not sent around it');
+  assert.deepEqual(seen, ['a', 'b', 'c'], 'a is not sent before its two minutes are over');
   clock = TWO_MINUTES;
   r = await flush(r.remaining, send, () => clock);
-  assert.deepEqual(seen, ['a', 'a', 'b', 'c']);
-  assert.deepEqual([r.sent, r.remaining.length], [3, 0]);
+  assert.deepEqual(seen, ['a', 'b', 'c', 'a']);
+  assert.deepEqual([r.sent, r.remaining.length], [1, 0]);
 });
 
 test('409 again and again: each wait is two minutes, and at the sixth in a row, ten minutes after the first, the save is given up and reported as given up, without what the core said; the rest goes on (extension#14)', async () => {
@@ -137,14 +138,14 @@ test('409 again and again: each wait is two minutes, and at the sixth in a row, 
   };
   let r = await flush([save('a'), save('b')], send, () => clock);
   for (let n = 1; n < BUSY_GIVE_UP_AT; n++) {
-    assert.deepEqual([r.rejected.length, r.remaining[0]?.busy?.times, r.remaining[0]?.busy?.until, bSent], [0, n, clock + TWO_MINUTES, 0], `after the ${n}. 409 it still waits`);
+    assert.deepEqual([r.rejected.length, r.remaining[0]?.busy?.times, r.remaining[0]?.busy?.until, bSent], [0, n, clock + TWO_MINUTES, 1], `after the ${n}. 409 it still waits; the one behind it went out at the first look, once (extension#33)`);
     clock = r.notBefore!;
     r = await flush(r.remaining, send, () => clock);
   }
   assert.deepEqual(times, [0, 1, 2, 3, 4, 5].map((n) => n * TWO_MINUTES), 'sent six times, two minutes apart');
   assert.equal(clock, 10 * 60 * 1000, 'ten minutes after the first 409');
   assert.deepEqual(r.rejected.map((x) => [x.entry.key, x.gaveUp, 'reason' in x]), [['a', true, false]], 'reported as given up: not a refusal, and no sentence of the core\'s goes with it');
-  assert.deepEqual([r.remaining.length, r.sent, bSent, r.stopped], [0, 1, 1, 'empty'], 'and the one behind it went out');
+  assert.deepEqual([r.remaining.length, r.sent, bSent, r.stopped], [0, 0, 1, 'empty'], 'and the one behind it had gone out long before: once');
 });
 
 test('trouble that is not a 409 neither counts nor clears the count: the save keeps its mark (extension#14)', async () => {
@@ -174,7 +175,7 @@ test('what the queue waits for is kept with the saves: something answered and co
   assert.equal(waitsForCore([a, b]), false);
   assert.equal(waitsForCore(undefined), false);
 
-  // something answered (5xx, 429, a page that is not the core's): the save that was sent is marked
+  // something answered and nothing can be taken now (5xx, 429): the save that was sent is marked
   let r = await flush([a, b], async () => ({ kind: 'later', reached: true }));
   assert.deepEqual(r.remaining, [{ ...a, reached: true }, b]);
   assert.equal(waitsForCore(r.remaining), true);
