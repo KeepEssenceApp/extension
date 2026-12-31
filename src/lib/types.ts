@@ -90,7 +90,8 @@ export interface PendingSave {
   /** extension#33. Set the first time what answered this save was not the core (a 4xx without the core's
       `error.code`, or a 2xx that is not the core's success) while the core itself could be reached: when that
       was. It is not changed afterwards, whatever answers later. A save that is answered so again ten minutes after
-      it, or later, with the core reachable, is ended and said to be not saved (lib/queue.ts, NOT_CORE_GIVE_UP_MS). */
+      it, or later, with the core reachable, is ended and said to be not saved (lib/queue.ts, NOT_CORE_GIVE_UP_MS),
+      when the core itself has answered a save since that time (extension#110; lib/queue.ts, `CoreSaves`). */
   notCoreSince?: number;
 }
 
