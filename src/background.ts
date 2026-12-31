@@ -26,11 +26,16 @@
      while it is still open: nothing is sent, and the sentence says that both were saved before.
      What is remembered for that is a number made of the text, in memory only, of use only while
      that page is open (extension#45; lib/remembered.ts).
+   - The same save pressed again in the same tab while the first one is under way, its answer not back yet: it
+     joins the first. Nothing is sent for it and nothing is said for it; the one sentence answers both. Once the
+     first has ended, however it ended, the next press is a press as ever (extension#114; lib/underway.ts).
    - Text that looks like a password is asked about first (rule B4), with the patterns the core
      served at GET /v1/meta.
    - This is a save-only device: nothing the user saved is ever read back (rule B11).
 
-   Runs as a service worker, so nothing here lives in memory across events. */
+   Runs as a service worker, so nothing here lives in memory across events. The one thing that is only in the
+   worker's memory, which saves are under way (`once`), is of no use to a worker that starts again: the saves it
+   held went with the worker that was stopped. */
 import { LIMITS, SAVE_MESSAGES } from './generated/contract.ts';
 import { bareQueue, bareRequest } from './lib/address.ts';
 import * as api from './lib/api.ts';
@@ -45,6 +50,7 @@ import { arrived, known, markOf, openOnly, savedWith, waiting, type Mark, type R
 import { secretLike } from './lib/secret.ts';
 import { mayReach, read, remove, serverAddress, write } from './lib/store.ts';
 import type { Meta, NotSaved, PendingSave, SaveRequest } from './lib/types.ts';
+import { sameSave, underWay } from './lib/underway.ts';
 import { grabImage, readSelection, showToast, type ToastOptions } from './page.ts';
 
 const t = (name: string, subs?: string | string[]) => chrome.i18n.getMessage(name, subs) || name;
@@ -527,23 +533,35 @@ async function savedWithIt(tabId: number, mark: Mark): Promise<boolean> {
   return found;
 }
 
+/** extension#114: the saves that are under way in this worker, each told by its tab and by what is sent of it
+    (lib/underway.ts). In the worker's memory and nowhere else: nothing of it is stored, in memory the browser keeps
+    or on disk. */
+const once = underWay();
+
 /** A request without an image. Text is checked against the shared rule first.
     extension#45: `document` comes with a press of the button or of the key: the id the browser gave the page the
     selected text was read from. When that page was saved with this very text in it and is still open, nothing is
     sent, not the page, not the text and no question to the core: the sentence says that both were saved before,
     as it does when the core answers so (`pageWasSaved`). It is said from what this browser remembers; the core is
-    not asked. The right-click menu's "save selection" does not come this way. */
+    not asked. The right-click menu's "save selection" does not come this way.
+    extension#114: the whole of it runs once for the same save in the same tab (`once`, above). The press is taken
+    in on the first line, before anything is waited for: a second press that comes while the first one waits, for
+    what is stored, for the rules or for the core's answer, finds it there and joins it. The first is over when
+    its sentence has been said (or its question shown), and with "saved" what extension#45 remembers has been
+    written by then, so no press falls between the two. */
 async function saveRequest(request: SaveRequest, tabId: number | undefined, confirmed = false, document?: string): Promise<void> {
-  const server = await ready(tabId);
-  if (!server) return;
-  const mark = await pageMark(request, server, document);
-  if (mark && tabId != null && (await savedWithIt(tabId, mark))) return say(tabId, 'duplicate', t('page_dup_text_dup'));
-  if (request.text && !confirmed) {
-    const m = await meta(server);
-    if (!m?.shared_rules?.secret_like) return fail(tabId, 'why_unreachable', server); // cannot check: neither upload nor drop silently
-    if (secretLike(request.text, m.shared_rules.secret_like)) return ask(request, tabId, server, document);
-  }
-  return deliver(newSave(request), tabId, server, undefined, mark ?? undefined);
+  return once(sameSave(request, tabId), async () => {
+    const server = await ready(tabId);
+    if (!server) return;
+    const mark = await pageMark(request, server, document);
+    if (mark && tabId != null && (await savedWithIt(tabId, mark))) return say(tabId, 'duplicate', t('page_dup_text_dup'));
+    if (request.text && !confirmed) {
+      const m = await meta(server);
+      if (!m?.shared_rules?.secret_like) return fail(tabId, 'why_unreachable', server); // cannot check: neither upload nor drop silently
+      if (secretLike(request.text, m.shared_rules.secret_like)) return ask(request, tabId, server, document);
+    }
+    return deliver(newSave(request), tabId, server, undefined, mark ?? undefined);
+  });
 }
 
 /* ---------------------------------------------------------------- looks like a password: ask first */
