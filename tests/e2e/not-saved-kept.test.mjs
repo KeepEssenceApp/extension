@@ -583,7 +583,6 @@ test('lines kept before (a list as v1.4.1 stored it) are treated the same at eac
   });
   const WITHOUT = 'https://example.com/reset?step=2&from=made-up#part-3';
   const found = {};
-  const noAlarms = await inWorker(() => typeof chrome.alarms);
 
   /** One place: `look` makes it happen, once with the whole list and once with only the lines past their seven days. */
   const at = async (place, look, { page = false } = {}) => {
@@ -652,9 +651,10 @@ test('lines kept before (a list as v1.4.1 stored it) are treated the same at eac
   assert.ok(await sameWorker(word), 'one worker for the last three places: none of them was a worker starting');
 
   const notified = await wouldNotify();
-  console.log(`# found, a list as v1.4.1 kept it, at each place the lines are looked at, interface ${lang}: ${JSON.stringify(found)}; handed to a notification ${JSON.stringify(notified)}; chrome.alarms in the worker: ${noAlarms}`);
+  const alarms = await inWorker(async () => (await chrome.alarms.getAll()).map((a) => a.name));
+  console.log(`# found, a list as v1.4.1 kept it, at each place the lines are looked at, interface ${lang}: ${JSON.stringify(found)}; handed to a notification ${JSON.stringify(notified)}; alarms that are set: ${JSON.stringify(alarms)}`);
   assert.deepEqual(notified, [], 'nothing is handed to a notification when a line goes');
-  assert.equal(noAlarms, 'undefined', 'the extension has no leave to be woken by the clock');
+  assert.deepEqual(alarms.filter((name) => name !== 'ke-queue'), [], 'no alarm is set for the lines: the one alarm the extension sets is for the saves that wait to be sent (extension#30)');
   await openOptions();
 });
 

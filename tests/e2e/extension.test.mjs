@@ -776,7 +776,7 @@ test('E4 no reading interface: a save-only device, no popup, and no code that re
   /* the packaged build: no popup, no page besides the options page, only the stated permissions */
   const manifest = JSON.parse(readFileSync(join(root, 'dist/manifest.json'), 'utf8'));
   assert.equal(manifest.action.default_popup, undefined);
-  assert.deepEqual(manifest.permissions.sort(), ['activeTab', 'contextMenus', 'notifications', 'scripting', 'storage']);
+  assert.deepEqual(manifest.permissions.sort(), ['activeTab', 'alarms', 'contextMenus', 'notifications', 'scripting', 'storage']); // `alarms`: extension#30
   assert.deepEqual(manifest.host_permissions, ['https://keepessence.app/*']);
   assert.equal(manifest.content_scripts, undefined);
   /* the only paths in the code are the ones a saving client may use */

@@ -286,8 +286,9 @@ test('the worker: a press becomes a save in one place, with its address without 
   /* the options page counts what waits and never writes it; it takes it away only with the address it belongs to */
   const options = read('options.ts');
   assert.ok(!/write\(\{[^}]*queue/.test(options) && !/bareQueue|bareRequest|\bbare\(/.test(options));
-  /* no permission to be woken, nothing new asked for */
+  /* nothing is asked for on its account. extension#30: the manifest has `alarms` since then, for the saves that wait
+     to be sent (tests/unit/wake-alarm.test.ts); reading the queue here sets no alarm and takes none away */
   const manifest = JSON.parse(read('manifest.json')) as Record<string, unknown>;
-  assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'contextMenus', 'storage', 'notifications']);
-  assert.ok(!/alarms/.test(background));
+  assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'contextMenus', 'storage', 'notifications', 'alarms']);
+  assert.ok(!/alarms|wake/i.test(quiet));
 });

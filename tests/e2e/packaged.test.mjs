@@ -74,7 +74,7 @@ test('packaged build: connects to https://keepessence.app with its one host perm
   if (skip) return t.skip(skip);
   const granted = await (await worker()).evaluate(() => chrome.permissions.getAll());
   assert.deepEqual(granted.origins, ['https://keepessence.app/*']);
-  assert.deepEqual(granted.permissions.sort(), ['activeTab', 'contextMenus', 'notifications', 'scripting', 'storage']);
+  assert.deepEqual(granted.permissions.sort(), ['activeTab', 'alarms', 'contextMenus', 'notifications', 'scripting', 'storage']); // `alarms`: extension#30
   const code = await until('a short code', async () => {
     const c = (await options.locator('#code').textContent()).trim();
     return /^[A-Z0-9]{3}-[A-Z0-9]{3}$/.test(c) ? c : null;
