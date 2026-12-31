@@ -66,14 +66,14 @@ test('nothing came back (offline, a timeout): kept, and one just pressed is queu
   assert.deepEqual(onDirect(pressed, r, NOW), { then: 'queue', entry: pressed }, 'not marked: this one waits for the network');
 });
 
-test('a 4xx that is not the core\'s (no error.code: a gateway\'s page, an empty body, somebody else\'s JSON) never removes a queued save; it is kept and sent again later (extension#13)', async () => {
+test('a 4xx that is not the core\'s (no error.code: a gateway\'s page, an empty body, somebody else\'s JSON) does not remove a queued save by itself; it is kept and sent again later (extension#13), in its place, and the ones behind it are not held up by it (extension#33)', async () => {
   for (const status of [400, 401, 403, 404, 405, 409, 410, 413, 418]) {
     for (const answer of [HTML, EMPTY, OTHER_JSON]) {
       const r = await saveAnswered(status, answer);
       const what = `${status} ${answer.type} ${answer.body.slice(0, 20)}`;
       assert.equal(r.code, '', what);
       assert.equal(verdict(r), 'not_core', what);
-      assert.deepEqual(onReplay(r, r.message), { kind: 'later', reached: true }, what);
+      assert.deepEqual(onReplay(r, r.message), { kind: 'not_core' }, what);
       // one just pressed is not hidden in the queue: the ticket queues it for 5xx and 429 only
       assert.deepEqual(onDirect(pressed, r, NOW), { then: 'fail' }, what);
     }
@@ -86,7 +86,7 @@ test('only the core\'s own 401 means this device was revoked; a gateway\'s 401 d
   assert.deepEqual(onReplay(core, core.message), { kind: 'unauthorized' });
   assert.deepEqual(onDirect(pressed, core, NOW), { then: 'unauthorized' });
   const gateway = await saveAnswered(401, HTML);
-  assert.deepEqual(onReplay(gateway, gateway.message), { kind: 'later', reached: true });
+  assert.deepEqual(onReplay(gateway, gateway.message), { kind: 'not_core' });
 });
 
 test('409 to the save itself is the exception to "a 4xx with error.code is dropped": the core is still working on the key, so the save is kept (extension#14)', async () => {

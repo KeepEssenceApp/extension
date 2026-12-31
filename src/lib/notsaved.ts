@@ -41,9 +41,10 @@ const web = (url: string | undefined): url is string => typeof url === 'string' 
     what is queued and sent. */
 export const bare = (url: string): string => url.replace(/[\t\n\r]/g, '').replace(/^(https?:\/\/[/\\]*)[^/?#\\]*@/i, '$1');
 
-/** Which endings leave a line: this is the one place that decides it. Both do. Given up at the sixth 409 in a row
-    (`gaveUp`), and refused by the core when it was sent again: either way it was not saved, it is said only outside
-    the page, and the line's head says no more than "not saved". */
+/** Which endings leave a line: this is the one place that decides it. All do. Given up at the sixth 409 in a row
+    (`gaveUp`), refused by the core when it was sent again, and (extension#33, `notCore`) still answered by
+    something that is not the core ten minutes after the first time: each way it was not saved, it is said only
+    outside the page, and the line's head says no more than "not saved". */
 export const leavesLine = (_ended: Ended): boolean => true;
 
 /** The line for a save that ended without being saved; null only for an ending that leaves no line (`leavesLine`).
